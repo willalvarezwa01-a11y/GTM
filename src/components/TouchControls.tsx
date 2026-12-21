@@ -1,59 +1,85 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Zap } from 'lucide-react';
 import { LayoutConfig } from './LayoutSettingsModal';
 
 interface TouchControlsProps {
   inVehicle: boolean;
   aiming?: boolean;
+  hasPrompt?: boolean;
   layout?: LayoutConfig;
-  onInput: (move: { x: number; y: number }, fire: boolean, brake: boolean) => void;
+  onInput: (
+    move: { x: number; y: number },
+    fire: boolean,
+    brake: boolean,
+    aim: { x: number; y: number },
+    sprint: boolean
+  ) => void;
   onAction: (action: string) => void;
 }
 
-export function TouchControls({ inVehicle, aiming, layout, onInput, onAction }: TouchControlsProps) {
-  const baseRef = useRef<HTMLDivElement | null>(null);
-  const stickPtrRef = useRef<number | null>(null);
-  const steerLeftPtrRef = useRef<number | null>(null);
-  const steerRightPtrRef = useRef<number | null>(null);
-  const gasPtrRef = useRef<number | null>(null);
-  const revPtrRef = useRef<number | null>(null);
-  const firePtrRef = useRef<number | null>(null);
-  const brakePtrRef = useRef<number | null>(null);
+export function TouchControls({
+  inVehicle,
+  aiming,
+  hasPrompt,
+  layout,
+  onInput,
+  onAction,
+}: TouchControlsProps) {
+  const leftBaseRef = useRef<HTMLDivElement | null>(null);
+  const rightBaseRef = useRef<HTMLDivElement | null>(null);
+  const leftPtrRef = useRef<number | null>(null);
+  const rightPtrRef = useRef<number | null>(null);
+  const bPtrRef = useRef<number | null>(null);
+  const aPtrRef = useRef<number | null>(null);
 
-  const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const [steerDir, setSteerDir] = useState<-1 | 0 | 1>(0);
-  const [pedalPressed, setPedalPressed] = useState({ brake: false, rev: false, gas: false });
+  const [leftKnob, setLeftKnob] = useState({ x: 0, y: 0 });
+  const [rightKnob, setRightKnob] = useState({ x: 0, y: 0 });
+  const [bPressed, setBPressed] = useState(false);
+  const [aPressed, setAPressed] = useState(false);
 
   const moveRef = useRef({ x: 0, y: 0 });
+  const aimRef = useRef({ x: 0, y: 0 });
   const fireRef = useRef(false);
   const brakeRef = useRef(false);
+  const sprintRef = useRef(false);
 
   const scale = layout?.controlScale ?? 1;
   const opacity = layout?.controlOpacity ?? 0.9;
   const swapSides = Boolean(layout?.swapSides);
   const ctrlStyle = { transform: `scale(${scale})`, opacity };
 
-  const emit = () => onInput({ ...moveRef.current }, fireRef.current, brakeRef.current);
+  const emit = () =>
+    onInput(
+      { ...moveRef.current },
+      fireRef.current,
+      brakeRef.current,
+      { ...aimRef.current },
+      sprintRef.current
+    );
 
   useEffect(() => {
-    stickPtrRef.current = null;
-    steerLeftPtrRef.current = null;
-    steerRightPtrRef.current = null;
-    gasPtrRef.current = null;
-    revPtrRef.current = null;
-    firePtrRef.current = null;
-    brakePtrRef.current = null;
-    setKnob({ x: 0, y: 0 });
-    setSteerDir(0);
-    setPedalPressed({ brake: false, rev: false, gas: false });
+    leftPtrRef.current = null;
+    rightPtrRef.current = null;
+    bPtrRef.current = null;
+    aPtrRef.current = null;
+    setLeftKnob({ x: 0, y: 0 });
+    setRightKnob({ x: 0, y: 0 });
+    setBPressed(false);
+    setAPressed(false);
     moveRef.current = { x: 0, y: 0 };
+    aimRef.current = { x: 0, y: 0 };
     fireRef.current = false;
     brakeRef.current = false;
+    sprintRef.current = false;
     emit();
   }, [inVehicle]);
 
-  const updateStick = (clientX: number, clientY: number) => {
-    const el = baseRef.current;
+  const updateStick = (
+    el: HTMLDivElement | null,
+    clientX: number,
+    clientY: number,
+    setKnob: (k: { x: number; y: number }) => void,
+    targetRef: { current: { x: number; y: number } }
+  ) => {
     if (!el) return;
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2;
@@ -67,351 +93,232 @@ export function TouchControls({ inVehicle, aiming, layout, onInput, onAction }: 
       dy = (dy / dist) * maxR;
     }
     setKnob({ x: dx, y: dy });
-    moveRef.current = { x: dx / maxR, y: dy / maxR };
+    targetRef.current = { x: dx / maxR, y: dy / maxR };
     emit();
   };
 
-  const resetStick = () => {
-    stickPtrRef.current = null;
-    setKnob({ x: 0, y: 0 });
+  const resetLeftStick = () => {
+    leftPtrRef.current = null;
+    setLeftKnob({ x: 0, y: 0 });
     moveRef.current = { x: 0, y: 0 };
+    emit();
+  };
+
+  const resetRightStick = () => {
+    rightPtrRef.current = null;
+    setRightKnob({ x: 0, y: 0 });
+    aimRef.current = { x: 0, y: 0 };
     emit();
   };
 
   return (
     <div
-      className={`fixed inset-x-0 bottom-28 z-20 flex items-end justify-between px-4 pointer-events-none select-none touch-none ${
+      className={`fixed inset-x-0 bottom-20 sm:bottom-24 z-20 flex items-end justify-between px-3 sm:px-5 pointer-events-none select-none touch-none ${
         swapSides ? 'flex-row-reverse' : 'flex-row'
       }`}
     >
-      {/* Left side: Twin steering arrows in vehicle, analog stick on foot */}
-      {inVehicle ? (
+      {/* Left Joystick (L) - Move on foot / Steer & gas-reverse in vehicle */}
+      <div
+        ref={leftBaseRef}
+        style={ctrlStyle}
+        aria-label="Joystick izquierdo L"
+        className={`relative w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-[#0b1014]/65 border-2 border-white/25 pointer-events-auto touch-none shadow-lg ${
+          swapSides ? 'origin-bottom-right' : 'origin-bottom-left'
+        }`}
+        onPointerDown={(e) => {
+          if (leftPtrRef.current !== null) return;
+          leftPtrRef.current = e.pointerId;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          updateStick(leftBaseRef.current, e.clientX, e.clientY, setLeftKnob, moveRef);
+        }}
+        onPointerMove={(e) => {
+          if (leftPtrRef.current !== e.pointerId) return;
+          updateStick(leftBaseRef.current, e.clientX, e.clientY, setLeftKnob, moveRef);
+        }}
+        onPointerUp={(e) => {
+          if (leftPtrRef.current !== e.pointerId) return;
+          resetLeftStick();
+        }}
+        onPointerCancel={(e) => {
+          if (leftPtrRef.current !== e.pointerId) return;
+          resetLeftStick();
+        }}
+      >
+        <span className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-px bg-white/10 pointer-events-none" />
+        <span className="absolute inset-y-3 left-1/2 -translate-x-1/2 w-px bg-white/10 pointer-events-none" />
         <div
-          style={ctrlStyle}
-          className={`flex items-center gap-2.5 pointer-events-auto touch-none ${
-            swapSides ? 'origin-bottom-right' : 'origin-bottom-left'
-          }`}
+          className="absolute left-1/2 top-1/2 w-10 h-10 sm:w-12 sm:h-12 -ml-5 -mt-5 sm:-ml-6 sm:-mt-6 rounded-full bg-[#1a222a]/95 border-2 border-white/75 shadow-lg flex items-center justify-center pointer-events-none"
+          style={{ transform: `translate(${leftKnob.x}px, ${leftKnob.y}px)` }}
         >
-          <button
-            type="button"
-            aria-label="Girar izquierda"
-            onPointerDown={(e) => {
-              if (steerLeftPtrRef.current !== null) return;
-              steerLeftPtrRef.current = e.pointerId;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              setSteerDir(-1);
-              moveRef.current.x = -1;
-              emit();
-            }}
-            onPointerUp={(e) => {
-              if (steerLeftPtrRef.current !== e.pointerId) return;
-              steerLeftPtrRef.current = null;
-              const nextDir: -1 | 0 | 1 = steerRightPtrRef.current !== null ? 1 : 0;
-              setSteerDir(nextDir);
-              moveRef.current.x = nextDir;
-              emit();
-            }}
-            onPointerCancel={(e) => {
-              if (steerLeftPtrRef.current !== e.pointerId) return;
-              steerLeftPtrRef.current = null;
-              const nextDir: -1 | 0 | 1 = steerRightPtrRef.current !== null ? 1 : 0;
-              setSteerDir(nextDir);
-              moveRef.current.x = nextDir;
-              emit();
-            }}
-            className={`w-16 h-16 rounded-2xl border-2 flex items-center justify-center touch-none transition-transform shadow-lg ${
-              steerDir === -1
-                ? 'bg-[#f5b841] border-white text-[#0b1014] scale-95'
-                : 'bg-black/70 border-white/30 text-white'
-            }`}
-          >
-            <ArrowLeft className="w-8 h-8 stroke-[2.5]" />
-          </button>
-          <button
-            type="button"
-            aria-label="Girar derecha"
-            onPointerDown={(e) => {
-              if (steerRightPtrRef.current !== null) return;
-              steerRightPtrRef.current = e.pointerId;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              setSteerDir(1);
-              moveRef.current.x = 1;
-              emit();
-            }}
-            onPointerUp={(e) => {
-              if (steerRightPtrRef.current !== e.pointerId) return;
-              steerRightPtrRef.current = null;
-              const nextDir: -1 | 0 | 1 = steerLeftPtrRef.current !== null ? -1 : 0;
-              setSteerDir(nextDir);
-              moveRef.current.x = nextDir;
-              emit();
-            }}
-            onPointerCancel={(e) => {
-              if (steerRightPtrRef.current !== e.pointerId) return;
-              steerRightPtrRef.current = null;
-              const nextDir: -1 | 0 | 1 = steerLeftPtrRef.current !== null ? -1 : 0;
-              setSteerDir(nextDir);
-              moveRef.current.x = nextDir;
-              emit();
-            }}
-            className={`w-16 h-16 rounded-2xl border-2 flex items-center justify-center touch-none transition-transform shadow-lg ${
-              steerDir === 1
-                ? 'bg-[#f5b841] border-white text-[#0b1014] scale-95'
-                : 'bg-black/70 border-white/30 text-white'
-            }`}
-          >
-            <ArrowRight className="w-8 h-8 stroke-[2.5]" />
-          </button>
+          <span className="text-[10px] font-black text-white/90 tracking-tighter">L</span>
         </div>
-      ) : (
+      </div>
+
+      {/* Right Side: Right Joystick (R) + Xbox Diamond X Y B A */}
+      <div
+        style={ctrlStyle}
+        className={`flex items-end gap-2 sm:gap-3.5 pointer-events-auto touch-none ${
+          swapSides ? 'flex-row-reverse origin-bottom-left' : 'flex-row origin-bottom-right'
+        }`}
+      >
+        {/* Right Joystick (R) - 360° Aiming */}
         <div
-          ref={baseRef}
-          style={ctrlStyle}
-          className={`relative w-24 h-24 rounded-full bg-black/35 border border-white/20 pointer-events-auto touch-none ${
-            swapSides ? 'origin-bottom-right' : 'origin-bottom-left'
-          }`}
+          ref={rightBaseRef}
+          aria-label="Joystick derecho R"
+          className="relative w-[74px] h-[74px] sm:w-24 sm:h-24 rounded-full bg-[#0b1014]/65 border-2 border-white/25 touch-none shadow-lg mb-1"
           onPointerDown={(e) => {
-            if (stickPtrRef.current !== null) return;
-            stickPtrRef.current = e.pointerId;
+            if (rightPtrRef.current !== null) return;
+            rightPtrRef.current = e.pointerId;
             e.currentTarget.setPointerCapture(e.pointerId);
-            updateStick(e.clientX, e.clientY);
+            updateStick(rightBaseRef.current, e.clientX, e.clientY, setRightKnob, aimRef);
           }}
           onPointerMove={(e) => {
-            if (stickPtrRef.current !== e.pointerId) return;
-            updateStick(e.clientX, e.clientY);
+            if (rightPtrRef.current !== e.pointerId) return;
+            updateStick(rightBaseRef.current, e.clientX, e.clientY, setRightKnob, aimRef);
           }}
           onPointerUp={(e) => {
-            if (stickPtrRef.current !== e.pointerId) return;
-            resetStick();
+            if (rightPtrRef.current !== e.pointerId) return;
+            resetRightStick();
           }}
           onPointerCancel={(e) => {
-            if (stickPtrRef.current !== e.pointerId) return;
-            resetStick();
+            if (rightPtrRef.current !== e.pointerId) return;
+            resetRightStick();
           }}
         >
+          <span className="absolute inset-x-2.5 top-1/2 -translate-y-1/2 h-px bg-white/10 pointer-events-none" />
+          <span className="absolute inset-y-2.5 left-1/2 -translate-x-1/2 w-px bg-white/10 pointer-events-none" />
           <div
-            className="absolute left-1/2 top-1/2 w-10 h-10 -ml-5 -mt-5 rounded-full bg-white/70 border border-white pointer-events-none"
-            style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
-          />
-        </div>
-      )}
-
-      {/* Right side: Driving pedals & quick car controls vs on-foot combat controls */}
-      {inVehicle ? (
-        <div
-          style={ctrlStyle}
-          className={`flex flex-col items-end gap-2 pointer-events-auto touch-none ${
-            swapSides ? 'origin-bottom-left' : 'origin-bottom-right'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onAction('use')}
-              className="w-11 h-11 rounded-full bg-[#f5b841]/90 text-[#0b1014] font-bold text-xs shadow touch-none"
-            >
-              E
-            </button>
-            <button
-              type="button"
-              onClick={() => onAction('horn')}
-              className="w-11 h-11 rounded-full bg-black/60 border border-white/25 text-white font-semibold text-[10px] touch-none"
-            >
-              Claxon
-            </button>
-            <button
-              type="button"
-              onClick={() => onAction('car')}
-              className="w-11 h-11 rounded-full bg-black/60 border border-white/25 text-white font-bold text-[10px] touch-none"
-            >
-              Salir
-            </button>
-          </div>
-
-          <div className="flex items-end gap-2">
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                if (brakePtrRef.current !== null) return;
-                brakePtrRef.current = e.pointerId;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                brakeRef.current = true;
-                setPedalPressed((p) => ({ ...p, brake: true }));
-                emit();
-              }}
-              onPointerUp={(e) => {
-                if (brakePtrRef.current !== e.pointerId) return;
-                brakePtrRef.current = null;
-                brakeRef.current = false;
-                setPedalPressed((p) => ({ ...p, brake: false }));
-                emit();
-              }}
-              onPointerCancel={(e) => {
-                if (brakePtrRef.current !== e.pointerId) return;
-                brakePtrRef.current = null;
-                brakeRef.current = false;
-                setPedalPressed((p) => ({ ...p, brake: false }));
-                emit();
-              }}
-              className={`w-12 h-14 rounded-xl border-2 font-extrabold text-[10px] flex flex-col items-center justify-center gap-1 touch-none transition-transform shadow-lg ${
-                pedalPressed.brake
-                  ? 'bg-[#ff3b3f] border-white text-white scale-95 translate-y-0.5'
-                  : 'bg-[#361519]/90 border-[#ff595e]/70 text-[#ffd6d6]'
-              }`}
-            >
-              <span className="w-6 h-1 rounded-full bg-current opacity-60" />
-              <span className="leading-none">MANO</span>
-              <span className="w-6 h-1 rounded-full bg-current opacity-60" />
-            </button>
-
-            <button
-              type="button"
-              aria-label="Pedal de freno y reversa"
-              onPointerDown={(e) => {
-                if (revPtrRef.current !== null) return;
-                revPtrRef.current = e.pointerId;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                moveRef.current.y = 1;
-                setPedalPressed((p) => ({ ...p, rev: true }));
-                emit();
-              }}
-              onPointerUp={(e) => {
-                if (revPtrRef.current !== e.pointerId) return;
-                revPtrRef.current = null;
-                moveRef.current.y = gasPtrRef.current !== null ? -1 : 0;
-                setPedalPressed((p) => ({ ...p, rev: false }));
-                emit();
-              }}
-              onPointerCancel={(e) => {
-                if (revPtrRef.current !== e.pointerId) return;
-                revPtrRef.current = null;
-                moveRef.current.y = gasPtrRef.current !== null ? -1 : 0;
-                setPedalPressed((p) => ({ ...p, rev: false }));
-                emit();
-              }}
-              className={`w-13 h-18 rounded-xl border-2 font-extrabold text-[10px] flex flex-col items-center justify-between py-2 touch-none transition-transform shadow-lg ${
-                pedalPressed.rev
-                  ? 'bg-[#ff595e] border-white text-white scale-95 translate-y-1'
-                  : 'bg-[#192028]/92 border-white/35 text-white'
-              }`}
-            >
-              <span className="w-8 h-1.5 rounded-full bg-[#ff595e]" />
-              <div className="flex flex-col gap-1 w-7 opacity-45">
-                <span className="h-[2px] w-full bg-white rounded-full" />
-                <span className="h-[2px] w-full bg-white rounded-full" />
-                <span className="h-[2px] w-full bg-white rounded-full" />
-              </div>
-              <span className="text-[9px] tracking-wider leading-none">FRENO</span>
-            </button>
-
-            <button
-              type="button"
-              aria-label="Pedal acelerador"
-              onPointerDown={(e) => {
-                if (gasPtrRef.current !== null) return;
-                gasPtrRef.current = e.pointerId;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                moveRef.current.y = -1;
-                setPedalPressed((p) => ({ ...p, gas: true }));
-                emit();
-              }}
-              onPointerUp={(e) => {
-                if (gasPtrRef.current !== e.pointerId) return;
-                gasPtrRef.current = null;
-                moveRef.current.y = revPtrRef.current !== null ? 1 : 0;
-                setPedalPressed((p) => ({ ...p, gas: false }));
-                emit();
-              }}
-              onPointerCancel={(e) => {
-                if (gasPtrRef.current !== e.pointerId) return;
-                gasPtrRef.current = null;
-                moveRef.current.y = revPtrRef.current !== null ? 1 : 0;
-                setPedalPressed((p) => ({ ...p, gas: false }));
-                emit();
-              }}
-              className={`w-14 h-22 rounded-xl border-2 font-extrabold text-xs flex flex-col items-center justify-between py-2 touch-none transition-transform shadow-xl ${
-                pedalPressed.gas
-                  ? 'bg-[#38d36e] border-white text-[#0b1014] scale-95 translate-y-1'
-                  : 'bg-[#11291b]/94 border-[#38d36e]/75 text-[#86efac]'
-              }`}
-            >
-              <Zap className="w-4 h-4" />
-              <div className="flex flex-col gap-1.5 w-9 opacity-55">
-                <span className="h-[2.5px] w-full bg-current rounded-full" />
-                <span className="h-[2.5px] w-full bg-current rounded-full" />
-                <span className="h-[2.5px] w-full bg-current rounded-full" />
-                <span className="h-[2.5px] w-full bg-current rounded-full" />
-              </div>
-              <span className="text-[10px] tracking-wider leading-none">GAS</span>
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div
-          style={ctrlStyle}
-          className={`grid grid-cols-2 gap-2 pointer-events-auto touch-none ${
-            swapSides ? 'origin-bottom-left' : 'origin-bottom-right'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => onAction('use')}
-            className="w-12 h-12 rounded-full bg-[#f5b841]/90 text-[#0b1014] font-bold text-xs shadow touch-none"
+            className="absolute left-1/2 top-1/2 w-8 h-8 sm:w-10 sm:h-10 -ml-4 -mt-4 sm:-ml-5 sm:-mt-5 rounded-full bg-[#1a222a]/95 border-2 border-[#48c6ff]/80 shadow-lg flex items-center justify-center pointer-events-none"
+            style={{ transform: `translate(${rightKnob.x}px, ${rightKnob.y}px)` }}
           >
-            E
-          </button>
+            <span className="text-[10px] font-black text-[#48c6ff]">R</span>
+          </div>
+        </div>
+
+        {/* Xbox Diamond Cluster: Y (top), X (left), B (right), A (bottom) */}
+        <div className="relative w-[108px] h-[108px] sm:w-[126px] sm:h-[126px] shrink-0">
+          {/* Y - Top (Yellow): Enter / Exit vehicle */}
           <button
             type="button"
             onClick={() => onAction('car')}
-            className="w-12 h-12 rounded-full bg-black/55 border border-white/25 text-white font-bold text-xs touch-none"
+            aria-label="Botón Y: Auto / Salir"
+            className="absolute left-1/2 top-0 -translate-x-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-[#1e1b09]/95 active:scale-90 border-2 border-[#eab308] text-[#facc15] font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform"
           >
-            Auto
+            <span className="text-xs sm:text-sm leading-none">Y</span>
+            <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5">
+              {inVehicle ? 'Salir' : 'Auto'}
+            </span>
           </button>
+
+          {/* X - Left (Blue): Context use / Reload / Lights */}
           <button
             type="button"
-            onClick={() => onAction('aim')}
-            className={`w-12 h-12 rounded-full border font-bold text-[10px] touch-none ${
-              aiming
-                ? 'bg-[#38d36e] border-white text-[#0b1014] shadow'
-                : 'bg-black/65 border-[#48c6ff]/60 text-[#48c6ff]'
+            onClick={() => {
+              if (hasPrompt) onAction('use');
+              else if (inVehicle) onAction('lights');
+              else onAction('reload');
+            }}
+            aria-label="Botón X: Usar / Recargar"
+            className={`absolute left-0 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full active:scale-90 border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform ${
+              hasPrompt
+                ? 'bg-[#1d4ed8] border-white text-white'
+                : 'bg-[#0d192b]/95 border-[#3b82f6] text-[#60a5fa]'
             }`}
           >
-            Apuntar
+            <span className="text-xs sm:text-sm leading-none">X</span>
+            <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5">
+              {hasPrompt ? 'Usar' : inVehicle ? 'Luces' : 'Recarg'}
+            </span>
           </button>
+
+          {/* B - Right (Red): Hold Fire on foot / Handbrake in vehicle */}
           <button
             type="button"
-            onClick={() => onAction('reload')}
-            className="w-12 h-12 rounded-full bg-black/55 border border-white/25 text-white font-bold text-xs touch-none"
-          >
-            R
-          </button>
-          <button
-            type="button"
+            aria-label={inVehicle ? 'Botón B: Freno de mano' : 'Botón B: Disparar'}
             onPointerDown={(e) => {
-              if (firePtrRef.current !== null) return;
-              firePtrRef.current = e.pointerId;
+              if (bPtrRef.current !== null) return;
+              bPtrRef.current = e.pointerId;
               e.currentTarget.setPointerCapture(e.pointerId);
-              fireRef.current = true;
+              setBPressed(true);
+              if (inVehicle) brakeRef.current = true;
+              else fireRef.current = true;
               emit();
             }}
             onPointerUp={(e) => {
-              if (firePtrRef.current !== e.pointerId) return;
-              firePtrRef.current = null;
+              if (bPtrRef.current !== e.pointerId) return;
+              bPtrRef.current = null;
+              setBPressed(false);
               fireRef.current = false;
+              brakeRef.current = false;
               emit();
             }}
             onPointerCancel={(e) => {
-              if (firePtrRef.current !== e.pointerId) return;
-              firePtrRef.current = null;
+              if (bPtrRef.current !== e.pointerId) return;
+              bPtrRef.current = null;
+              setBPressed(false);
               fireRef.current = false;
+              brakeRef.current = false;
               emit();
             }}
-            className="col-span-2 w-full h-12 rounded-full bg-[#ff595e]/90 border border-white/35 text-white font-extrabold text-xs shadow touch-none"
+            className={`absolute right-0 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform ${
+              bPressed
+                ? 'bg-[#ef4444] border-white text-white scale-90'
+                : 'bg-[#2a0f12]/95 border-[#ef4444] text-[#f87171]'
+            }`}
           >
-            Fuego
+            <span className="text-xs sm:text-sm leading-none">B</span>
+            <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5">
+              {inVehicle ? 'Freno' : 'Fuego'}
+            </span>
+          </button>
+
+          {/* A - Bottom (Green): Aim toggle on foot / Turbo in vehicle */}
+          <button
+            type="button"
+            aria-label={inVehicle ? 'Botón A: Turbo' : 'Botón A: Apuntar'}
+            onPointerDown={(e) => {
+              if (aPtrRef.current !== null) return;
+              aPtrRef.current = e.pointerId;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setAPressed(true);
+              if (inVehicle) {
+                sprintRef.current = true;
+                emit();
+              } else {
+                onAction('aim');
+              }
+            }}
+            onPointerUp={(e) => {
+              if (aPtrRef.current !== e.pointerId) return;
+              aPtrRef.current = null;
+              setAPressed(false);
+              if (sprintRef.current) {
+                sprintRef.current = false;
+                emit();
+              }
+            }}
+            onPointerCancel={(e) => {
+              if (aPtrRef.current !== e.pointerId) return;
+              aPtrRef.current = null;
+              setAPressed(false);
+              if (sprintRef.current) {
+                sprintRef.current = false;
+                emit();
+              }
+            }}
+            className={`absolute left-1/2 bottom-0 -translate-x-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform ${
+              aPressed || (!inVehicle && aiming)
+                ? 'bg-[#22c55e] border-white text-[#07140c] scale-90'
+                : 'bg-[#0b2314]/95 border-[#22c55e] text-[#4ade80]'
+            }`}
+          >
+            <span className="text-xs sm:text-sm leading-none">A</span>
+            <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5">
+              {inVehicle ? 'Turbo' : 'Mira'}
+            </span>
           </button>
         </div>
-      )}
+      </div>
     </div>
   );
 }

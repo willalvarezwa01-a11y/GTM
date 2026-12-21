@@ -1,4 +1,4 @@
-import { Box, Play, RotateCcw } from 'lucide-react';
+import { Box, Film, Play, RotateCcw } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
@@ -6,9 +6,16 @@ interface TitleScreenProps {
   onContinue: () => void;
   onNewGame: () => void;
   onPlay3D: () => void;
+  onOpenStoryMode: () => void;
 }
 
-export function TitleScreen({ hasSave, onContinue, onNewGame, onPlay3D }: TitleScreenProps) {
+export function TitleScreen({
+  hasSave,
+  onContinue,
+  onNewGame,
+  onPlay3D,
+  onOpenStoryMode,
+}: TitleScreenProps) {
   return (
     <div className="fixed inset-0 z-30 flex flex-col justify-between bg-gradient-to-t from-[#080d10]/90 via-[#080d10]/35 to-[#080d10]/65 px-6 py-8 md:px-14 md:py-12 pointer-events-auto">
       {/* Top quiet location mark */}
@@ -31,7 +38,7 @@ export function TitleScreen({ hasSave, onContinue, onNewGame, onPlay3D }: TitleS
           <span className="text-[#f5b841]">Madera</span>
         </h1>
         <p className="mt-5 max-w-md text-sm md:text-base leading-relaxed text-[#eef2f5]/85">
-          Explora de Nahuerachi y Tres Ojitos hasta Presón de Golondrinas, Presa Peñitas, Río Huápoca y Río Sirupa. Arresta sospechosos, pide refuerzos o prueba la versión 3D.
+          Explora de Nahuerachi y Tres Ojitos hasta Presón de Golondrinas, Presa Peñitas, Río Huápoca y Río Sirupa. Vive el Modo Historia de tres protagonistas o patrulla en policía y ejército.
         </p>
 
         <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -64,6 +71,14 @@ export function TitleScreen({ hasSave, onContinue, onNewGame, onPlay3D }: TitleS
               Jugar ahora
             </button>
           )}
+          <button
+            type="button"
+            onClick={onOpenStoryMode}
+            className="flex items-center gap-2 bg-[#16281c]/90 hover:bg-[#1f3a28] text-[#6ee7b7] border border-[#38d36e]/50 font-bold text-sm px-5 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Film className="w-4 h-4" />
+            Modo Historia
+          </button>
           <button
             type="button"
             onClick={onPlay3D}

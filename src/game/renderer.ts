@@ -1191,7 +1191,7 @@ export class GameRenderer {
       }
     }
 
-    // Subtle drifting cloud shadows for GTA V daytime depth
+    // Subtle drifting cloud shadows for daytime depth
     if (night < 0.35 && s.weather !== 'lluvia') {
       ctx.save();
       ctx.fillStyle = 'rgba(12, 22, 18, 0.045)';

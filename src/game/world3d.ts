@@ -6,6 +6,7 @@ import {
   DX,
   DY,
   PT,
+  RADIO_CALLS,
   RW,
   SOL_TILES,
   T,
@@ -16,11 +17,12 @@ import {
   WW,
 } from './data';
 import { BuildingInterior, buildBuildingInterior, getTrafficLightPhase } from './interiors';
+import { STORY_PROTAGONISTS, StoryChapter, StoryProtagonistId } from './story';
 import { Faction } from './types';
 import { hash2, WorldData } from './worldGen';
 
 export type TimePreset3D = 'amanecer' | 'dia' | 'atardecer' | 'noche';
-export type CameraPreset3D = 'gta' | 'wide' | 'aerial' | 'first' | 'free';
+export type CameraPreset3D = 'chase' | 'wide' | 'aerial' | 'first' | 'free';
 
 export interface InitVehicle3D {
   id: number;
@@ -111,6 +113,16 @@ export interface Hud3DSnapshot {
   nearbyHQ: 'pol' | 'mil' | null;
   hqMenuOpen: 'pol' | 'mil' | null;
   milGateOpen: boolean;
+  activeMission: {
+    title: string;
+    desc: string;
+    distM: number;
+    kind: 'pol' | 'mil' | 'story';
+    remainingHostiles?: number;
+  } | null;
+  storyActive: boolean;
+  storyProtagonistId: StoryProtagonistId | null;
+  storyAvailableSwitchIds: StoryProtagonistId[];
 }
 
 const SCALE = 0.25; // 1 game px = 0.25m => 1 tile (16px) = 4m
@@ -906,6 +918,23 @@ export class CiudadMadera3D {
   private eventTimer = 18;
   private activeEventText: string | null = null;
   private activeEventTimer = 0;
+  private activeMission: {
+    id: string;
+    title: string;
+    desc: string;
+    kind: 'pol' | 'mil' | 'story';
+    objKind: 'go' | 'inspect' | 'clear';
+    tx: number;
+    tz: number;
+    reward: number;
+    targetActors: EnemyActor3D[];
+    beacon: THREE.Group;
+    chapter?: StoryChapter;
+  } | null = null;
+  private storyMode = false;
+  private storyProtagonistId: StoryProtagonistId | null = null;
+  private storyAvailableSwitchIds: StoryProtagonistId[] = [];
+  private onStoryCompleteCb?: (chapter: StoryChapter) => void;
   private fuelWarnCd = 0;
   private refuelToastCd = 0;
   private trafficLights3D: TrafficLightRig3D[] = [];
@@ -978,13 +1007,13 @@ export class CiudadMadera3D {
   private camPosCurrent = new THREE.Vector3();
   private freeCamPos = new THREE.Vector3();
   private lastManualCamTs = 0;
-  private cameraPreset: CameraPreset3D = 'gta';
+  private cameraPreset: CameraPreset3D = 'chase';
   private timePreset: TimePreset3D = 'atardecer';
   private aimToggle = false;
   private aimHold = false;
   private currentFov = 58;
 
-  // Input state (desktop + GTA V mobile touch)
+  // Input state (desktop + Xbox mobile touch + Gamepad)
   private keys = new Set<string>();
   private dragging = false;
   private pointerDownButton = 0;
@@ -994,10 +1023,22 @@ export class CiudadMadera3D {
   private lastMouseY = 0;
   private touchMoveX = 0;
   private touchMoveY = 0;
+  private touchLookX = 0;
+  private touchLookY = 0;
   private touchSprint = false;
   private touchBrake = false;
   private touchFire = false;
   private touchJump = false;
+  private gpMoveX = 0;
+  private gpMoveY = 0;
+  private gpLookX = 0;
+  private gpLookY = 0;
+  private gpFire = false;
+  private gpJump = false;
+  private gpBrake = false;
+  private gpSprint = false;
+  private gpPrevBtns: boolean[] = [];
+  private lastSnapshot: Hud3DSnapshot | null = null;
   private hornCooldown = 0;
   private audioCtx: AudioContext | null = null;
 
@@ -1065,6 +1106,11 @@ export class CiudadMadera3D {
       vehicles: InitVehicle3D[];
       npcs: InitNpc3D[];
       enemies?: InitEnemy3D[];
+      story?: {
+        chapter: StoryChapter;
+        protagonistId: StoryProtagonistId;
+        onComplete: (chapter: StoryChapter) => void;
+      };
     },
     onHud: (s: Hud3DSnapshot) => void
   ) {
@@ -1551,7 +1597,7 @@ export class CiudadMadera3D {
       this.lastManualCamTs = performance.now();
     };
     this.onPointerUpBound = () => {
-      // Short left click/tap fires immediately like GTA V; right click holds ADS aim
+      // Short left click/tap fires immediately; right click holds ADS aim
       if (
         this.pointerDownButton === 0 &&
         this.cameraPreset !== 'free' &&
@@ -1596,6 +1642,10 @@ export class CiudadMadera3D {
     dom.addEventListener('webglcontextlost', this.onContextLostBound);
     dom.addEventListener('webglcontextrestored', this.onContextRestoredBound);
 
+    if (init.story) {
+      this.initStorySession3D(init.story.chapter, init.story.protagonistId, init.story.onComplete);
+    }
+
     this.lastTs = performance.now();
     this.pushHud();
     this.tick();
@@ -1629,7 +1679,7 @@ export class CiudadMadera3D {
       this.camera.far = nextFar;
       this.camera.updateProjectionMatrix();
     }
-    if (preset === 'gta') {
+    if (preset === 'chase') {
       this.camDist = 14;
       this.camPitch = 0.28;
     } else if (preset === 'wide') {
@@ -1652,7 +1702,7 @@ export class CiudadMadera3D {
       this.activeHouse.fpsEnclosureGroup.visible = preset === 'first';
       if (preset === 'first') {
         this.camPitch = THREE.MathUtils.clamp(this.camPitch, -0.35, 0.35);
-      } else if (preset === 'gta' || preset === 'wide') {
+      } else if (preset === 'chase' || preset === 'wide') {
         this.camDist = Math.max(13, Math.min(22, Math.max(this.activeHouse.bw, this.activeHouse.bd) * (this.activeHouse.hasSecondFloor ? 1.32 : 1.15)));
         this.camPitch = this.activeHouse.hasSecondFloor ? 0.56 : 0.78;
       }
@@ -1688,10 +1738,14 @@ export class CiudadMadera3D {
     this.pushHud();
   }
 
-  // Mobile GTA V touch API
+  // Mobile Xbox Twin-Stick touch API
   public setTouchMove(x: number, y: number) {
     this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
     this.touchMoveY = THREE.MathUtils.clamp(y, -1, 1);
+  }
+  public setTouchLook(x: number, y: number) {
+    this.touchLookX = THREE.MathUtils.clamp(x, -1, 1);
+    this.touchLookY = THREE.MathUtils.clamp(y, -1, 1);
   }
   public setTouchSteer(x: number) {
     this.touchMoveX = THREE.MathUtils.clamp(x, -1, 1);
@@ -1711,6 +1765,18 @@ export class CiudadMadera3D {
   }
   public setTouchJump(on: boolean) {
     this.touchJump = on;
+  }
+  public triggerXboxX() {
+    if (this.activeVeh) {
+      this.toggleLights();
+      return;
+    }
+    const h = this.lastSnapshot;
+    if (h && (h.nearbyLoot || h.nearbyDoor || h.nearbyHQ || h.arrestTarget)) {
+      this.interactOrArrest();
+    } else {
+      this.reload();
+    }
   }
   public isSecurityForcePlayer(): boolean {
     return this.playerRole === 'pol' || this.playerRole === 'mil' || this.playerOnDuty;
@@ -2171,7 +2237,7 @@ export class CiudadMadera3D {
     const sz = en.y * SCALE;
     built.group.position.set(sx, 0, sz);
     this.scene.add(built.group);
-    this.enemies.push({
+    const actor: EnemyActor3D = {
       id: en.id,
       name: en.name,
       faction: en.faction,
@@ -2191,7 +2257,9 @@ export class CiudadMadera3D {
       legR: built.parts.legR,
       armL: built.parts.armL,
       armR: built.parts.armR,
-    });
+    };
+    this.enemies.push(actor);
+    return actor;
   }
 
   private spawnTracer(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number, colorHex: number) {
@@ -3239,6 +3307,269 @@ export class CiudadMadera3D {
     this.pushHud();
   }
 
+  private createMissionBeacon3D(tx: number, tz: number, colorHex: number): THREE.Group {
+    const grp = new THREE.Group();
+    const gy = this.getTerrainHeight(tx, tz);
+    grp.position.set(tx, gy, tz);
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.15, 1.35, 34, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.24,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    beam.position.y = 17;
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(2.2, 0.16, 8, 28),
+      new THREE.MeshBasicMaterial({ color: colorHex })
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.35;
+    const halo = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.85, 0),
+      new THREE.MeshBasicMaterial({ color: colorHex })
+    );
+    halo.position.y = 3.2;
+    grp.add(beam, ring, halo);
+    this.scene.add(grp);
+    return grp;
+  }
+
+  private clearActiveMission3D() {
+    if (!this.activeMission) return;
+    this.scene.remove(this.activeMission.beacon);
+    this.activeMission.beacon.traverse((o) => {
+      if (o instanceof THREE.Mesh) {
+        o.geometry.dispose();
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+        else o.material.dispose();
+      }
+    });
+    this.activeMission = null;
+  }
+
+  public dispatchHqMission(hq: 'pol' | 'mil') {
+    if (this.playerRole !== hq || !this.playerOnDuty) {
+      this.showToast('Entra de servicio primero para recibir misiones por radio');
+      return;
+    }
+    this.clearActiveMission3D();
+    const list = RADIO_CALLS[hq];
+    const def = list[(Math.random() * list.length) | 0];
+    const baseTx =
+      hq === 'mil'
+        ? (28 + Math.random() * 28) * T * SCALE
+        : (CX0 + 6 + Math.random() * (PT * 10 - 12)) * T * SCALE;
+    const baseTz =
+      hq === 'mil'
+        ? (34 + Math.random() * 54) * T * SCALE
+        : (CY0 + 6 + Math.random() * (PT * 7 - 12)) * T * SCALE;
+    const spot = this.findClearSpotNear(baseTx, baseTz, 2.2, 2.2, 12) || { x: baseTx, z: baseTz };
+    const targetActors: EnemyActor3D[] = [];
+    if (def.kind === 'arrest' || def.kind === 'clear') {
+      const count = def.kind === 'clear' ? 3 : 1;
+      for (let i = 0; i < count; i++) {
+        const ang = (i / count) * Math.PI * 2;
+        const sx = spot.x + Math.cos(ang) * 4.5;
+        const sz = spot.z + Math.sin(ang) * 4.5;
+        const e = this.spawnEnemyActor3D({
+          id: this.nextActorId++,
+          name: hq === 'mil' ? 'Insurgente' : 'Sospechoso armado',
+          faction: 'bandit',
+          x: sx / SCALE,
+          y: sz / SCALE,
+          shirt: '#dc2626',
+          pants: '#1f2937',
+          hat: 'gorra',
+          hp: 85,
+          maxHp: 85,
+          ally: false,
+        });
+        targetActors.push(e);
+      }
+    }
+    const beacon = this.createMissionBeacon3D(spot.x, spot.z, hq === 'pol' ? 0x48c6ff : 0x8fd16c);
+    this.activeMission = {
+      id: `hq_${Date.now()}`,
+      title: def.name,
+      desc: def.desc,
+      kind: hq,
+      objKind: def.kind === 'clear' || def.kind === 'arrest' ? 'clear' : 'inspect',
+      tx: spot.x,
+      tz: spot.z,
+      reward: hq === 'mil' ? 420 : 300,
+      targetActors,
+      beacon,
+    };
+    this.hqMenuOpen = null;
+    this.showToast(`Radio ${hq === 'pol' ? 'Policía' : 'Militar'}: ${def.name}`);
+    this.pushHud();
+  }
+
+  private initStorySession3D(
+    chapter: StoryChapter,
+    protagonistId: StoryProtagonistId,
+    onComplete: (ch: StoryChapter) => void
+  ) {
+    this.storyMode = true;
+    this.storyProtagonistId = protagonistId;
+    this.storyAvailableSwitchIds = [...chapter.availableSwitchIds];
+    this.onStoryCompleteCb = onComplete;
+
+    const pDef = STORY_PROTAGONISTS[protagonistId];
+    this.playerRole = 'civil';
+    this.playerOnDuty = false;
+    this.wanted = 0;
+    this.hp = 100;
+    this.vest = 45;
+    this.playerCivShirt = pDef.shirt;
+    this.playerCivPants = pDef.pants;
+    this.playerCivHat = pDef.hat;
+    this.playerSkinColor = pDef.skin;
+    this.applyPlayerUniform();
+
+    if (!this.ownedWeapons.includes(chapter.weaponId)) {
+      this.ownedWeapons.push(chapter.weaponId);
+      this.ownedWeapons.sort((a, b) => a - b);
+    }
+    this.equipWeapon(chapter.weaponId);
+
+    const sx = (chapter.startTile.tx + 0.5) * T * SCALE;
+    const sz = (chapter.startTile.ty + 0.5) * T * SCALE;
+    const clearStart = this.findClearSpotNear(sx, sz, 1.8, 1.8, 10) || { x: sx, z: sz };
+    this.px = clearStart.x;
+    this.pz = clearStart.z;
+    this.py = 0;
+    this.playerGroup.position.set(this.px, this.getTerrainHeight(this.px, this.pz), this.pz);
+
+    // Apply story time of day preset smoothly
+    const hr = chapter.timeOfDayMin / 60;
+    const tp: TimePreset3D =
+      hr < 8 ? 'amanecer' : hr < 17 ? 'dia' : hr < 20 ? 'atardecer' : 'noche';
+    this.setTimePreset(tp);
+
+    if (chapter.startVehicle) {
+      const vs = this.findClearSpotNear(this.px + 4.5, this.pz + 2.5, 2.2, 3.8, 12) || {
+        x: this.px + 4.5,
+        z: this.pz + 2.5,
+      };
+      const vLen = chapter.startVehicle === 'pickup' ? 26 : 23;
+      const iv: InitVehicle3D = {
+        id: 9700 + Math.floor(Math.random() * 200),
+        kind: chapter.startVehicle,
+        x: vs.x / SCALE,
+        y: vs.z / SCALE,
+        a: 0,
+        c: pDef.color,
+        len: vLen,
+        wid: 14,
+        label: `${pDef.alias} · Vehículo`,
+        isTraffic: false,
+      };
+      const veh = this.buildVehicleActor(iv, false);
+      this.vehicles.push(veh);
+      this.scene.add(veh.group);
+    }
+
+    const txRaw = (chapter.objective.targetTx + 0.5) * T * SCALE;
+    const tzRaw = (chapter.objective.targetTy + 0.5) * T * SCALE;
+    const tSpot = this.findClearSpotNear(txRaw, tzRaw, 2.2, 2.2, 12) || { x: txRaw, z: tzRaw };
+    const targetActors: EnemyActor3D[] = [];
+    if (chapter.objective.kind === 'clear') {
+      const count = chapter.objective.enemyCount ?? 2;
+      for (let i = 0; i < count; i++) {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2;
+        const ex = tSpot.x + Math.cos(ang) * 4.5;
+        const ez = tSpot.z + Math.sin(ang) * 4.5;
+        const e = this.spawnEnemyActor3D({
+          id: this.nextActorId++,
+          name: chapter.objective.enemyLabel || 'Vigía',
+          faction: 'bandit',
+          x: ex / SCALE,
+          y: ez / SCALE,
+          shirt: '#7f1d1d',
+          pants: '#1f2937',
+          hat: 'gorra',
+          hp: 55,
+          maxHp: 55,
+          ally: false,
+        });
+        targetActors.push(e);
+      }
+    }
+    this.clearActiveMission3D();
+    const beacon = this.createMissionBeacon3D(tSpot.x, tSpot.z, 0xf5b841);
+    this.activeMission = {
+      id: chapter.id,
+      title: `Cap. ${chapter.number}: ${chapter.objective.title}`,
+      desc: chapter.objective.desc,
+      kind: 'story',
+      objKind: chapter.objective.kind === 'clear' ? 'clear' : 'go',
+      tx: tSpot.x,
+      tz: tSpot.z,
+      reward: 0,
+      targetActors,
+      beacon,
+      chapter,
+    };
+    this.showToast(`Modo Historia · ${pDef.name}`);
+  }
+
+  public switchStoryProtagonist(id: StoryProtagonistId) {
+    if (!this.storyMode) return;
+    this.storyProtagonistId = id;
+    const pDef = STORY_PROTAGONISTS[id];
+    this.playerCivShirt = pDef.shirt;
+    this.playerCivPants = pDef.pants;
+    this.playerCivHat = pDef.hat;
+    this.playerSkinColor = pDef.skin;
+    this.applyPlayerUniform();
+    if (!this.ownedWeapons.includes(pDef.defaultWeaponId)) {
+      this.ownedWeapons.push(pDef.defaultWeaponId);
+      this.ownedWeapons.sort((a, b) => a - b);
+    }
+    this.equipWeapon(pDef.defaultWeaponId);
+    this.showToast(`Protagonista activo: ${pDef.name}`);
+    this.pushHud();
+  }
+
+  private updateActiveMission3D(dt: number) {
+    const m = this.activeMission;
+    if (!m) return;
+    const halo = m.beacon.children[2];
+    if (halo) {
+      halo.rotation.y += dt * 2.4;
+      halo.position.y = 3.2 + Math.sin(this.elapsed * 3.0) * 0.35;
+    }
+    const d = Math.hypot(this.px - m.tx, this.pz - m.tz);
+    let completed = false;
+    if (m.objKind === 'go' || m.objKind === 'inspect') {
+      if (d < 8.5) completed = true;
+    } else if (m.objKind === 'clear') {
+      const remaining = m.targetActors.filter((a) => !a.dead && !a.cuffed).length;
+      if (remaining === 0) completed = true;
+    }
+    if (!completed) return;
+
+    const chapter = m.chapter;
+    const kind = m.kind;
+    const reward = m.reward;
+    const title = m.title;
+    this.clearActiveMission3D();
+    if (kind === 'story' && chapter) {
+      this.showToast(`Capítulo completado: ${chapter.title}`);
+      this.pushHud();
+      this.onStoryCompleteCb?.(chapter);
+    } else {
+      this.money += reward;
+      this.showToast(`Misión cumplida: ${title} (+$${reward})`);
+      this.pushHud();
+    }
+  }
+
   public exitCurrentHouse() {
     const h = this.activeHouse;
     if (!h) return;
@@ -3745,9 +4076,9 @@ export class CiudadMadera3D {
     } else if (e.code === 'KeyK') this.callBackup('pol');
     else if (e.code === 'KeyM') this.callBackup('mil');
     else if (e.code === 'KeyC') {
-      this.setCameraPreset(this.cameraPreset === 'free' ? 'gta' : 'free');
+      this.setCameraPreset(this.cameraPreset === 'free' ? 'chase' : 'free');
     } else if (e.code === 'KeyV') {
-      const order: CameraPreset3D[] = ['gta', 'wide', 'aerial', 'first', 'free'];
+      const order: CameraPreset3D[] = ['chase', 'wide', 'aerial', 'first', 'free'];
       const next = order[(order.indexOf(this.cameraPreset) + 1) % order.length];
       this.setCameraPreset(next);
     } else if (e.code.startsWith('Digit')) {
@@ -4182,7 +4513,7 @@ export class CiudadMadera3D {
       const cx = (b.x + b.w / 2) * T * SCALE;
       const cz = (b.y + b.h / 2) * T * SCALE;
 
-      // Varied authentic GTA-style town heights
+      // Varied authentic town building heights
       let bh = 5.6 + hash2(b.x, b.y, 7) * 3.0;
       if (shop?.k === 'casino' || shop?.k === 'disco' || shop?.k === 'hotel') bh = 12.2;
       else if (shop?.k === 'hosp') bh = 13.0;
@@ -8086,6 +8417,98 @@ export class CiudadMadera3D {
     }
   }
 
+  private pollGamepad3D() {
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
+    const pads = navigator.getGamepads();
+    const gp = pads?.[0];
+    if (!gp || !gp.connected) {
+      this.gpMoveX = 0;
+      this.gpMoveY = 0;
+      this.gpLookX = 0;
+      this.gpLookY = 0;
+      this.gpFire = false;
+      this.gpJump = false;
+      this.gpBrake = false;
+      this.gpSprint = false;
+      return;
+    }
+    const dz = (v: number) => (Math.abs(v) < 0.16 ? 0 : v);
+    this.gpMoveX = dz(gp.axes[0] || 0);
+    this.gpMoveY = dz(gp.axes[1] || 0);
+    this.gpLookX = dz(gp.axes[2] || 0);
+    this.gpLookY = dz(gp.axes[3] || 0);
+
+    const b = (i: number) => Boolean(gp.buttons[i]?.pressed || (gp.buttons[i]?.value ?? 0) > 0.35);
+    const edge = (i: number) => b(i) && !this.gpPrevBtns[i];
+
+    if (edge(3)) this.toggleVehicle(); // Y: Enter / Exit vehicle
+    if (edge(2)) this.triggerXboxX(); // X: Interact / Reload / Lights
+    if (edge(4)) {
+      if (this.activeVeh) this.playHorn();
+      else this.cycleWeapon(-1);
+    }
+    if (edge(5)) {
+      if (this.activeVeh) this.toggleSiren();
+      else this.cycleWeapon(1);
+    }
+
+    this.gpFire = !this.activeVeh && (b(1) || b(7)); // B or RT
+    this.gpBrake = Boolean(this.activeVeh && b(1)); // B handbrake in vehicle
+    this.gpJump = !this.activeVeh && b(0); // A jump on foot
+    this.gpSprint = b(10) || Boolean(this.activeVeh && b(0)); // L3 or A turbo in vehicle
+    if (!this.activeVeh && b(6) !== Boolean(this.gpPrevBtns[6])) {
+      this.aimHold = b(6); // LT hold aim
+    }
+
+    this.gpPrevBtns = gp.buttons.map((_, idx) => b(idx));
+  }
+
+  private pollGamepad3D() {
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
+    const pads = navigator.getGamepads();
+    const gp = pads?.[0];
+    if (!gp || !gp.connected) {
+      this.gpMoveX = 0;
+      this.gpMoveY = 0;
+      this.gpLookX = 0;
+      this.gpLookY = 0;
+      this.gpFire = false;
+      this.gpJump = false;
+      this.gpBrake = false;
+      this.gpSprint = false;
+      return;
+    }
+    const dz = (v: number) => (Math.abs(v) < 0.16 ? 0 : v);
+    this.gpMoveX = dz(gp.axes[0] || 0);
+    this.gpMoveY = dz(gp.axes[1] || 0);
+    this.gpLookX = dz(gp.axes[2] || 0);
+    this.gpLookY = dz(gp.axes[3] || 0);
+
+    const b = (i: number) => Boolean(gp.buttons[i]?.pressed || (gp.buttons[i]?.value ?? 0) > 0.35);
+    const edge = (i: number) => b(i) && !this.gpPrevBtns[i];
+
+    if (edge(3)) this.toggleVehicle(); // Y: Enter / Exit vehicle
+    if (edge(2)) this.triggerXboxX(); // X: Interact / Reload / Lights
+    if (edge(4)) {
+      if (this.activeVeh) this.playHorn();
+      else this.cycleWeapon(-1);
+    }
+    if (edge(5)) {
+      if (this.activeVeh) this.toggleSiren();
+      else this.cycleWeapon(1);
+    }
+
+    this.gpFire = !this.activeVeh && (b(1) || b(7)); // B or RT
+    this.gpBrake = Boolean(this.activeVeh && b(1)); // B handbrake in vehicle
+    this.gpJump = !this.activeVeh && b(0); // A jump on foot
+    this.gpSprint = b(10) || Boolean(this.activeVeh && b(0)); // L3 or A turbo in vehicle
+    if (!this.activeVeh && b(6) !== Boolean(this.gpPrevBtns[6])) {
+      this.aimHold = b(6); // LT hold aim
+    }
+
+    this.gpPrevBtns = gp.buttons.map((_, idx) => b(idx));
+  }
+
   private updateSimulation(dt: number) {
     this.elapsed += dt;
     if (this.hornCooldown > 0) this.hornCooldown -= dt;
@@ -8129,17 +8552,37 @@ export class CiudadMadera3D {
     if (this.flagMesh && this.flagMesh.parent) {
       this.flagMesh.parent.rotation.y = Math.sin(this.elapsed * 2.1) * 0.22;
     }
+    this.updateActiveMission3D(dt);
 
+    this.pollGamepad3D();
     const keyFwd =
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
     const keyStr =
       (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    const fwd = THREE.MathUtils.clamp(keyFwd - this.touchMoveY, -1, 1);
-    const str = THREE.MathUtils.clamp(keyStr + this.touchMoveX, -1, 1);
-    const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint;
-    const brakeOrJump = this.keys.has('Space') || this.touchBrake || this.touchJump;
+    const fwd = THREE.MathUtils.clamp(keyFwd - this.touchMoveY - this.gpMoveY, -1, 1);
+    const str = THREE.MathUtils.clamp(keyStr + this.touchMoveX + this.gpMoveX, -1, 1);
+    const leftStickSprint =
+      !this.activeVeh &&
+      (Math.hypot(this.touchMoveX, this.touchMoveY) > 0.84 ||
+        Math.hypot(this.gpMoveX, this.gpMoveY) > 0.84);
+    const sprint =
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.touchSprint ||
+      this.gpSprint ||
+      leftStickSprint;
+    const brakeOrJump = this.keys.has('Space') || this.touchBrake || this.touchJump || this.gpBrake || this.gpJump;
+
+    const lookX = THREE.MathUtils.clamp(this.touchLookX + this.gpLookX, -1, 1);
+    const lookY = THREE.MathUtils.clamp(this.touchLookY + this.gpLookY, -1, 1);
+    if (Math.abs(lookX) > 0.06 || Math.abs(lookY) > 0.06) {
+      const lookSens = this.isAiming() ? 1.8 : 2.9;
+      this.camYaw += lookX * lookSens * dt;
+      this.camPitch = THREE.MathUtils.clamp(this.camPitch + lookY * 2.1 * dt, -0.22, 1.46);
+      this.lastManualCamTs = performance.now();
+    }
 
     if (this.cameraPreset === 'free') {
       // Detachable Free-Fly Camera over all of Ciudad Madera!
@@ -8352,7 +8795,7 @@ export class CiudadMadera3D {
         this.camYaw += diff * (1 - Math.exp(-recenterRate * dt));
       }
     } else {
-      // On-foot GTA movement relative to camera yaw (inside house OR outside on terrain relief!)
+      // On-foot third-person movement relative to camera yaw (inside house OR outside on terrain relief!)
       const speed = sprint ? 14.5 : 8.8;
       const camFwdX = Math.cos(this.camYaw);
       const camFwdZ = Math.sin(this.camYaw);
@@ -8379,7 +8822,7 @@ export class CiudadMadera3D {
           if (!this.isSolidAt3D(nx, this.pz, 0.72)) this.px = nx;
           if (!this.isSolidAt3D(this.px, nz, 0.72)) this.pz = nz;
         }
-        if (!this.touchFire && !this.keys.has('KeyG') && !this.isAiming() && this.cameraPreset !== 'first') {
+        if (!this.touchFire && !this.gpFire && !this.keys.has('KeyG') && !this.isAiming() && this.cameraPreset !== 'first') {
           const targetYaw = Math.atan2(mz, mx);
           const diff = Math.atan2(Math.sin(targetYaw - this.pYaw), Math.cos(targetYaw - this.pYaw));
           this.pYaw += diff * (1 - Math.exp(-12 * dt));
@@ -8397,7 +8840,7 @@ export class CiudadMadera3D {
       const supportY = this.activeHouse
         ? this.getInteriorFloorRelY(this.activeHouse, this.px, this.pz, this.py)
         : 0;
-      if ((this.keys.has('Space') || this.touchJump) && this.py <= supportY + 0.08) this.vy = 9.5;
+      if ((this.keys.has('Space') || this.touchJump || this.gpJump) && this.py <= supportY + 0.08) this.vy = 9.5;
       this.vy -= 26 * dt;
       this.py += this.vy * dt;
       if (this.py < supportY) {
@@ -8428,7 +8871,7 @@ export class CiudadMadera3D {
       this.playerParts.legL.rotation.z = swing;
       this.playerParts.legR.rotation.z = -swing;
       this.playerParts.armL.rotation.z = -swing * 0.85;
-      const attacking = this.touchFire || this.keys.has('KeyG') || this.isAiming() || this.meleeSwingTimer > 0;
+      const attacking = this.touchFire || this.gpFire || this.keys.has('KeyG') || this.isAiming() || this.meleeSwingTimer > 0;
       const meleeSwing = this.meleeSwingTimer > 0 ? Math.sin((this.meleeSwingTimer / 0.3) * Math.PI) * 1.15 : 0;
       this.playerParts.armR.rotation.z = attacking
         ? 1.42 + meleeSwing + this.recoilKick * 0.35
@@ -8452,8 +8895,8 @@ export class CiudadMadera3D {
     this.recoilPitch = THREE.MathUtils.damp(this.recoilPitch, 0, 14, dt);
     this.camShake = THREE.MathUtils.damp(this.camShake, 0, 12, dt);
 
-    // Hold-to-fire rapid shooting (mobile button or KeyG)
-    if (this.touchFire || this.keys.has('KeyG')) {
+    // Hold-to-fire rapid shooting (mobile button, gamepad or KeyG)
+    if (this.touchFire || this.gpFire || this.keys.has('KeyG')) {
       this.shoot();
     }
 
@@ -9138,7 +9581,7 @@ export class CiudadMadera3D {
       this.interiorLight.intensity = baseLit + Math.sin(this.elapsed * 3.1) * 0.9;
     }
 
-    // Smooth camera orbit + GTA V over-the-shoulder ADS + First-Person Viewmodel Rig!
+    // Smooth camera orbit + over-the-shoulder ADS + First-Person Viewmodel Rig!
     const ads = this.isAiming();
     this.adsBlend = THREE.MathUtils.damp(this.adsBlend, ads ? 1 : 0, 14, dt);
     const desiredFov =
@@ -9497,7 +9940,7 @@ export class CiudadMadera3D {
     }
 
     const curWeapon = WEAPONS[this.weaponId] || WEAPONS[2];
-    this.onHud({
+    const snapshot: Hud3DSnapshot = {
       zone: this.world.zoneNameAt(wx, wy),
       street: this.world.streetNameAt(wx, wy),
       inVehicle: Boolean(this.activeVeh),
@@ -9509,6 +9952,21 @@ export class CiudadMadera3D {
       nearbyHQ: this.getNearbyHQ(),
       hqMenuOpen: this.hqMenuOpen,
       milGateOpen: this.milGateOpen,
+      activeMission: this.activeMission
+        ? {
+            title: this.activeMission.title,
+            desc: this.activeMission.desc,
+            distM: Math.round(Math.hypot(this.px - this.activeMission.tx, this.pz - this.activeMission.tz) * 1.8),
+            kind: this.activeMission.kind,
+            remainingHostiles:
+              this.activeMission.objKind === 'clear'
+                ? this.activeMission.targetActors.filter((a) => !a.dead && !a.cuffed).length
+                : undefined,
+          }
+        : null,
+      storyActive: this.storyMode,
+      storyProtagonistId: this.storyProtagonistId,
+      storyAvailableSwitchIds: this.storyAvailableSwitchIds,
       nearbyVehicle: near ? near.label : null,
       lightsOn: this.activeVeh?.lightsOn ?? false,
       sirenOn: this.activeVeh?.sirenOn ?? false,
@@ -9546,7 +10004,9 @@ export class CiudadMadera3D {
       grenades: this.grenades,
       reloading: this.reloadTimer > 0,
       vehicleHp: this.activeVeh ? Math.round((this.activeVeh.hp / this.activeVeh.maxHp) * 100) : 100,
-    });
+    };
+    this.lastSnapshot = snapshot;
+    this.onHud(snapshot);
   }
 
   private afterDraw(cb: () => void) {

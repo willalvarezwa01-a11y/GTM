@@ -1012,7 +1012,7 @@ export function generateWorld(): WorldData {
     }
   }
 
-  // Crisp GTA V street markings: centerlines, zebra crosswalks & stop lines on baseCanvas
+  // Crisp street markings: centerlines, zebra crosswalks & stop lines on baseCanvas
   bc.save();
   bc.translate(DX * T, DY * T);
   const rwPx = RW * T;
@@ -1166,7 +1166,7 @@ export function generateWorld(): WorldData {
   }
   bc.restore();
 
-  // Paint detailed GTA-style 2.5D roofs: shadows, south window facades, pitched ridges, awnings, Hospital/Catedral/Police emblems
+  // Paint detailed 2.5D roofs: shadows, south window facades, pitched ridges, awnings, Hospital/Catedral/Police emblems
   const shopByBuildingId = new Map<number, ShopEntry>();
   for (const s of shops) {
     if (s.id != null) shopByBuildingId.set(s.id, s);

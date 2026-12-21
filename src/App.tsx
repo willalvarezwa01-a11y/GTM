@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { FullMapModal } from './components/FullMapModal';
 import { Engine3DInitData, Game3DView } from './components/Game3DView';
-import { GameHud } from './components/GameHud';
+import { GameHud, StoryHudState } from './components/GameHud';
 import { GamePanelModal } from './components/GamePanelModal';
 import {
   LayoutConfig,
@@ -11,9 +11,18 @@ import {
   saveLayoutConfig,
 } from './components/LayoutSettingsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { StoryCompleteModal, StoryModeHubModal } from './components/StoryModeModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
 import { GameEngine } from './game/engine';
+import {
+  loadStorySave,
+  saveStoryProgress,
+  STORY_CHAPTERS,
+  StoryChapter,
+  StoryProtagonistId,
+  StorySaveData,
+} from './game/story';
 import { HudSnapshot, PanelState } from './game/types';
 
 export default function App() {
@@ -29,6 +38,15 @@ export default function App() {
   const [layout, setLayout] = useState<LayoutConfig>(() => loadLayoutConfig());
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const [storySave, setStorySave] = useState<StorySaveData>(() => loadStorySave());
+  const [storyHubOpen, setStoryHubOpen] = useState(false);
+  const [activeStory, setActiveStory] = useState<{
+    chapter: StoryChapter;
+    protagonistId: StoryProtagonistId;
+    mode: '2d' | '3d';
+  } | null>(null);
+  const [completedStoryChapter, setCompletedStoryChapter] = useState<StoryChapter | null>(null);
 
   useEffect(() => {
     setIsTouchDevice('ontouchstart' in window || navigator.maxTouchPoints > 0);
@@ -90,6 +108,102 @@ export default function App() {
     engineRef.current?.closePanel();
   };
 
+  const handleStoryChapterComplete = useCallback((ch: StoryChapter) => {
+    setStorySave((prev) => {
+      const completedSet = new Set(prev.completedIds);
+      completedSet.add(ch.id);
+      const curIdx = STORY_CHAPTERS.findIndex((c) => c.id === ch.id);
+      const nextCh =
+        curIdx >= 0 && curIdx + 1 < STORY_CHAPTERS.length
+          ? STORY_CHAPTERS[curIdx + 1]
+          : ch;
+      const updated: StorySaveData = {
+        completedIds: Array.from(completedSet),
+        activeChapterId: nextCh.id,
+        activeProtagonistId: nextCh.protagonistId,
+      };
+      saveStoryProgress(updated);
+      return updated;
+    });
+    setViewMode('2d');
+    setInit3D(null);
+    engineRef.current?.setPausedFor3D(true);
+    setCompletedStoryChapter(ch);
+  }, []);
+
+  const startStoryChapter = useCallback(
+    (chapter: StoryChapter, mode: '2d' | '3d', protagonistId: StoryProtagonistId) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const resolvedProtagonist = chapter.availableSwitchIds.includes(protagonistId)
+        ? protagonistId
+        : chapter.protagonistId;
+
+      setStorySave((prev) => {
+        const updated: StorySaveData = {
+          ...prev,
+          activeChapterId: chapter.id,
+          activeProtagonistId: resolvedProtagonist,
+        };
+        saveStoryProgress(updated);
+        return updated;
+      });
+
+      setStoryHubOpen(false);
+      setCompletedStoryChapter(null);
+      setFullMapOpen(false);
+      engine.closePanel();
+      setActiveStory({ chapter, protagonistId: resolvedProtagonist, mode });
+
+      if (mode === '3d') {
+        const snap = engine.getEngine3DSnapshot();
+        setInit3D({
+          ...snap,
+          story: {
+            chapter,
+            protagonistId: resolvedProtagonist,
+            onComplete: handleStoryChapterComplete,
+          },
+        });
+        engine.setPausedFor3D(true);
+        setViewMode('3d');
+      } else {
+        engine.setPausedFor3D(false);
+        engine.startStoryChapter(chapter, resolvedProtagonist, handleStoryChapterComplete);
+        setInit3D(null);
+        setViewMode('2d');
+      }
+    },
+    [handleStoryChapterComplete]
+  );
+
+  const handleSelectStoryProtagonist = useCallback(
+    (id: StoryProtagonistId) => {
+      setStorySave((prev) => {
+        const updated: StorySaveData = { ...prev, activeProtagonistId: id };
+        saveStoryProgress(updated);
+        return updated;
+      });
+      if (activeStory && activeStory.chapter.availableSwitchIds.includes(id)) {
+        setActiveStory((prev) => (prev ? { ...prev, protagonistId: id } : prev));
+        engineRef.current?.switchStoryProtagonist(id);
+      }
+    },
+    [activeStory]
+  );
+
+  const handleExitStory = useCallback((target: 'title' | 'playing' = 'title') => {
+    setActiveStory(null);
+    setCompletedStoryChapter(null);
+    setInit3D(null);
+    setViewMode('2d');
+    const engine = engineRef.current;
+    if (engine) {
+      engine.setPausedFor3D(false);
+      engine.exitStoryToFreePlay(target);
+    }
+  }, []);
+
   const enter3DMode = (ensureStarted: boolean) => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -99,7 +213,20 @@ export default function App() {
     }
     engine.closePanel();
     setFullMapOpen(false);
-    setInit3D(engine.getEngine3DSnapshot());
+    const snap = engine.getEngine3DSnapshot();
+    if (activeStory) {
+      setActiveStory((prev) => (prev ? { ...prev, mode: '3d' } : prev));
+      setInit3D({
+        ...snap,
+        story: {
+          chapter: activeStory.chapter,
+          protagonistId: activeStory.protagonistId,
+          onComplete: handleStoryChapterComplete,
+        },
+      });
+    } else {
+      setInit3D(snap);
+    }
     engine.setPausedFor3D(true);
     setViewMode('3d');
   };
@@ -123,8 +250,21 @@ export default function App() {
     const engine = engineRef.current;
     setViewMode('2d');
     if (engine) {
-      engine.syncFrom3D(sync.wx, sync.wy, sync.ang, sync.dayTimeMin, sync.stats);
-      engine.setPausedFor3D(false);
+      if (activeStory) {
+        setActiveStory((prev) => (prev ? { ...prev, mode: '2d' } : prev));
+        engine.setPausedFor3D(false);
+        if (!engine.isStoryActive()) {
+          engine.startStoryChapter(
+            activeStory.chapter,
+            activeStory.protagonistId,
+            handleStoryChapterComplete
+          );
+        }
+        engine.syncFrom3D(sync.wx, sync.wy, sync.ang, sync.dayTimeMin, sync.stats);
+      } else {
+        engine.syncFrom3D(sync.wx, sync.wy, sync.ang, sync.dayTimeMin, sync.stats);
+        engine.setPausedFor3D(false);
+      }
     }
   };
 
@@ -136,12 +276,31 @@ export default function App() {
     engineRef.current?.triggerAction(action);
   };
 
+  const storyHudState: StoryHudState | null = activeStory
+    ? {
+        protagonistId: activeStory.protagonistId,
+        availableSwitchIds: activeStory.chapter.availableSwitchIds,
+        onSwitchProtagonist: handleSelectStoryProtagonist,
+        onExitStory: () => handleExitStory('title'),
+      }
+    : null;
+
+  const completedIdx = completedStoryChapter
+    ? STORY_CHAPTERS.findIndex((c) => c.id === completedStoryChapter.id)
+    : -1;
+  const nextStoryChapter =
+    completedIdx >= 0 && completedIdx + 1 < STORY_CHAPTERS.length
+      ? STORY_CHAPTERS[completedIdx + 1]
+      : null;
+
   const showTouch =
     viewMode === '2d' &&
     hud?.mode === 'playing' &&
     !panel &&
     !fullMapOpen &&
     !layoutOpen &&
+    !storyHubOpen &&
+    !completedStoryChapter &&
     (layout.touchMode === 'always' || (layout.touchMode === 'auto' && isTouchDevice));
 
   return (
@@ -152,12 +311,22 @@ export default function App() {
         aria-label="Grand Theft Madera - Lienzo de juego"
       />
 
-      {viewMode === '2d' && hud?.mode === 'title' && (
+      {viewMode === '2d' && hud?.mode === 'title' && !activeStory && (
         <TitleScreen
           hasSave={hud.hasSave}
-          onContinue={() => engineRef.current?.continueGame()}
-          onNewGame={() => engineRef.current?.startNewGame()}
-          onPlay3D={() => enter3DMode(true)}
+          onContinue={() => {
+            setActiveStory(null);
+            engineRef.current?.continueGame();
+          }}
+          onNewGame={() => {
+            setActiveStory(null);
+            engineRef.current?.startNewGame();
+          }}
+          onPlay3D={() => {
+            setActiveStory(null);
+            enter3DMode(true);
+          }}
+          onOpenStoryMode={() => setStoryHubOpen(true)}
         />
       )}
 
@@ -167,6 +336,7 @@ export default function App() {
           engine={engineRef.current}
           layout={layout}
           isFullscreen={isFullscreen}
+          storySession={storyHudState}
           onToggleFullscreen={toggleFullscreen}
           onOpenLayout={() => setLayoutOpen(true)}
           onAction={handleHudAction}
@@ -177,8 +347,11 @@ export default function App() {
         <TouchControls
           inVehicle={Boolean(hud?.veh)}
           aiming={Boolean(hud?.aiming)}
+          hasPrompt={Boolean(hud?.prompt)}
           layout={layout}
-          onInput={(move, fire, brake) => engineRef.current?.setTouchInput(move, fire, brake)}
+          onInput={(move, fire, brake, aim, sprint) =>
+            engineRef.current?.setTouchInput(move, fire, brake, aim, sprint)
+          }
           onAction={handleHudAction}
         />
       )}
@@ -193,6 +366,7 @@ export default function App() {
           onToggleFullscreen={toggleFullscreen}
           onOpenLayout={() => setLayoutOpen(true)}
           onExitTo2D={exit3DMode}
+          onExitStory={activeStory ? () => handleExitStory('title') : undefined}
         />
       )}
 
@@ -216,7 +390,45 @@ export default function App() {
         />
       )}
 
-      {hud?.mode === 'dead' && (
+      {storyHubOpen && (
+        <StoryModeHubModal
+          save={storySave}
+          onSelectProtagonist={handleSelectStoryProtagonist}
+          onStartChapter={startStoryChapter}
+          onResetStory={() => {
+            const fresh: StorySaveData = {
+              completedIds: [],
+              activeChapterId: STORY_CHAPTERS[0].id,
+              activeProtagonistId: STORY_CHAPTERS[0].protagonistId,
+            };
+            saveStoryProgress(fresh);
+            setStorySave(fresh);
+          }}
+          onClose={() => setStoryHubOpen(false)}
+        />
+      )}
+
+      {completedStoryChapter && (
+        <StoryCompleteModal
+          chapter={completedStoryChapter}
+          hasNextChapter={Boolean(nextStoryChapter)}
+          onNextChapter={() => {
+            if (!nextStoryChapter) return;
+            startStoryChapter(
+              nextStoryChapter,
+              activeStory?.mode || '3d',
+              nextStoryChapter.protagonistId
+            );
+          }}
+          onOpenStoryHub={() => {
+            setCompletedStoryChapter(null);
+            setStoryHubOpen(true);
+          }}
+          onExitToFreePlay={() => handleExitStory('playing')}
+        />
+      )}
+
+      {hud?.mode === 'dead' && !completedStoryChapter && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#080a0c]/82 backdrop-blur-sm p-6 text-center">
           <p className="text-xs font-mono tracking-[0.22em] text-[#ff595e] mb-2">
             CAÍDO EN CIUDAD MADERA
@@ -233,7 +445,7 @@ export default function App() {
             className="mt-7 flex items-center gap-2 bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] font-bold text-sm px-6 py-3 rounded-md transition-colors cursor-pointer"
           >
             <RotateCcw className="w-4 h-4" />
-            Reaparecer en Hospital General
+            {activeStory ? 'Reintentar capítulo' : 'Reaparecer en Hospital General'}
           </button>
         </div>
       )}

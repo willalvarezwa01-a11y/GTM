@@ -41,6 +41,7 @@ import {
   InteriorLootDef,
 } from './interiors';
 import { CropState, FloatingText, GameRenderer, RenderState } from './renderer';
+import { STORY_PROTAGONISTS, StoryChapter, StoryProtagonistId } from './story';
 import {
   ActiveJob,
   AmmoKey,
@@ -219,6 +220,11 @@ export class GameEngine {
   private lockTarget: Enemy | null = null;
   private nearbyAction: NearbyAction | null = null;
   private discoTimer = 0;
+  private storySession: {
+    chapter: StoryChapter;
+    protagonistId: StoryProtagonistId;
+    onComplete: (chapter: StoryChapter) => void;
+  } | null = null;
 
   // Input state
   private keys = new Set<string>();
@@ -230,8 +236,16 @@ export class GameEngine {
   private rightMouseDown = false;
   private aimToggle = false;
   private touchMove = { x: 0, y: 0 };
+  private touchAim = { x: 0, y: 0 };
   private touchFire = false;
   private touchBrake = false;
+  private touchSprint = false;
+  private gpMove = { x: 0, y: 0 };
+  private gpAim = { x: 0, y: 0 };
+  private gpFire = false;
+  private gpBrake = false;
+  private gpSprint = false;
+  private gpPrevBtns: boolean[] = [];
 
   // Callbacks
   private onHud: (s: HudSnapshot) => void;
@@ -295,8 +309,10 @@ export class GameEngine {
       this.mouseDown = false;
       this.rightMouseDown = false;
       this.touchMove = { x: 0, y: 0 };
+      this.touchAim = { x: 0, y: 0 };
       this.touchFire = false;
       this.touchBrake = false;
+      this.touchSprint = false;
     };
     this.onResizeBound = () => this.resize();
 
@@ -427,6 +443,7 @@ export class GameEngine {
   }
 
   public startNewGame() {
+    this.storySession = null;
     this.audio.unlock();
     this.resetWorldState(true);
     this.mode = 'playing';
@@ -436,6 +453,7 @@ export class GameEngine {
   }
 
   public continueGame() {
+    this.storySession = null;
     this.audio.unlock();
     if (this.loadGame()) {
       this.mode = 'playing';
@@ -447,7 +465,123 @@ export class GameEngine {
     this.pushHud();
   }
 
+  public startStoryChapter(
+    chapter: StoryChapter,
+    protagonistId: StoryProtagonistId,
+    onComplete: (ch: StoryChapter) => void
+  ) {
+    this.audio.unlock();
+    this.resetWorldState(false);
+    this.storySession = { chapter, protagonistId, onComplete };
+    const pDef = STORY_PROTAGONISTS[protagonistId];
+
+    this.dayTimeMin = chapter.timeOfDayMin;
+    this.player.name = pDef.name;
+    this.player.pc = pDef.shirt;
+    this.player.pp = pDef.pants;
+    this.player.ph = pDef.hat;
+    this.player.skin = pDef.skin;
+    this.player.role = 'civil';
+    this.player.onDuty = false;
+    this.player.wanted = 0;
+    this.player.hp = 100;
+    this.player.vest = 40;
+    this.player.x = chapter.startTile.tx * T + 8;
+    this.player.y = chapter.startTile.ty * T + 8;
+    this.player.ownedWeapons = new Set([0, 1, 2, chapter.weaponId]);
+    this.player.weaponId = chapter.weaponId;
+    this.inv.a9 = Math.max(this.inv.a9, 90);
+    this.inv.a76 = Math.max(this.inv.a76, 90);
+    this.inv.a357 = Math.max(this.inv.a357, 36);
+    this.inv.band = Math.max(this.inv.band, 3);
+
+    if (chapter.startVehicle) {
+      const car = this.spawnVehicle(
+        chapter.startVehicle,
+        this.player.x + 18,
+        this.player.y + 8,
+        0,
+        true,
+        `${pDef.alias} · Vehículo`
+      );
+      this.player.veh = car;
+    }
+
+    const tx = chapter.objective.targetTx * T + 8;
+    const ty = chapter.objective.targetTy * T + 8;
+    if (chapter.objective.kind === 'clear') {
+      const count = chapter.objective.enemyCount ?? 2;
+      for (let i = 0; i < count; i++) {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2;
+        const ex = tx + Math.cos(ang) * 26;
+        const ey = ty + Math.sin(ang) * 26;
+        this.spawnEnemy('bandit', ex, ey, chapter.objective.enemyLabel || 'Vigía');
+        const last = this.enemies[this.enemies.length - 1];
+        if (last) {
+          last.hp = 55;
+          last.mx = 55;
+        }
+      }
+    }
+
+    this.activeJob = {
+      id: chapter.id,
+      title: `Cap. ${chapter.number}: ${chapter.objective.title}`,
+      desc: chapter.objective.desc,
+      tx,
+      ty,
+      reward: 0,
+      kind: chapter.objective.kind === 'clear' ? 'clear' : 'go',
+    };
+    this.mode = 'playing';
+    this.closePanel();
+    this.camX = this.player.x - this.viewW / 2;
+    this.camY = this.player.y - this.viewH / 2;
+    this.toast(`Modo Historia · ${pDef.name}`, 'good');
+    this.pushHud();
+  }
+
+  public switchStoryProtagonist(id: StoryProtagonistId) {
+    if (!this.storySession) return;
+    this.storySession.protagonistId = id;
+    const pDef = STORY_PROTAGONISTS[id];
+    this.player.name = pDef.name;
+    this.player.pc = pDef.shirt;
+    this.player.pp = pDef.pants;
+    this.player.ph = pDef.hat;
+    this.player.skin = pDef.skin;
+    this.player.ownedWeapons.add(pDef.defaultWeaponId);
+    this.player.weaponId = pDef.defaultWeaponId;
+    this.audio.playUi();
+    this.toast(`Protagonista activo: ${pDef.name}`, 'info');
+    this.pushHud();
+  }
+
+  public exitStoryToFreePlay(targetMode: 'title' | 'playing' = 'playing') {
+    this.storySession = null;
+    if (targetMode === 'title') {
+      this.resetWorldState(true);
+      this.mode = 'title';
+      this.closePanel();
+      this.pushHud();
+      return;
+    }
+    this.continueGame();
+  }
+
+  public isStoryActive(): boolean {
+    return Boolean(this.storySession);
+  }
+
   public respawnAtHospital() {
+    if (this.storySession) {
+      this.startStoryChapter(
+        this.storySession.chapter,
+        this.storySession.protagonistId,
+        this.storySession.onComplete
+      );
+      return;
+    }
     const hosp = this.world.shops.find((s) => s.k === 'hosp');
     const fee = Math.min(this.inv.money, 150);
     this.inv.money -= fee;
@@ -468,10 +602,18 @@ export class GameEngine {
     this.pushHud();
   }
 
-  public setTouchInput(move: { x: number; y: number }, fire: boolean, brake = false) {
+  public setTouchInput(
+    move: { x: number; y: number },
+    fire: boolean,
+    brake = false,
+    aim?: { x: number; y: number },
+    sprint = false
+  ) {
     this.touchMove = move;
     this.touchFire = fire;
     this.touchBrake = brake;
+    if (aim) this.touchAim = aim;
+    this.touchSprint = sprint;
   }
 
   public triggerAction(action: string) {
@@ -527,8 +669,10 @@ export class GameEngine {
       this.mouseDown = false;
       this.rightMouseDown = false;
       this.touchMove = { x: 0, y: 0 };
+      this.touchAim = { x: 0, y: 0 };
       this.touchFire = false;
       this.touchBrake = false;
+      this.touchSprint = false;
       this.audio.updateEngine(false, 0, 0);
     } else {
       this.lastTs = performance.now();
@@ -809,8 +953,8 @@ export class GameEngine {
       },
       {
         id: 'p2',
-        author: 'Don Chuy · Aserradero',
-        text: 'Se solicita personal para corte de pino en el Aserradero. Buen pago por turno.',
+        author: 'Mercado Madera',
+        text: 'Nuevas tiendas abiertas en el valle y buena afluencia de visitantes en el centro.',
         time: '08:20',
         likes: 8,
       },
@@ -1278,6 +1422,8 @@ export class GameEngine {
       return;
     }
 
+    this.pollGamepad2D();
+    this.pollGamepad2D();
     if (this.mode === 'playing' && !this.panelOpen) {
       if (this.player.veh) {
         this.updatePlayerVehicle(dt);
@@ -1348,9 +1494,44 @@ export class GameEngine {
     }
   }
 
+  private pollGamepad2D() {
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
+    const pads = navigator.getGamepads();
+    const gp = pads?.[0];
+    if (!gp || !gp.connected) {
+      this.gpMove = { x: 0, y: 0 };
+      this.gpAim = { x: 0, y: 0 };
+      this.gpFire = false;
+      this.gpBrake = false;
+      this.gpSprint = false;
+      return;
+    }
+    const dz = (v: number) => (Math.abs(v) < 0.16 ? 0 : v);
+    this.gpMove = { x: dz(gp.axes[0] || 0), y: dz(gp.axes[1] || 0) };
+    this.gpAim = { x: dz(gp.axes[2] || 0), y: dz(gp.axes[3] || 0) };
+    const b = (i: number) => Boolean(gp.buttons[i]?.pressed || (gp.buttons[i]?.value ?? 0) > 0.35);
+    const edge = (i: number) => b(i) && !this.gpPrevBtns[i];
+    if (this.mode === 'playing' && !this.panelOpen) {
+      if (edge(3)) this.toggleVehicle(); // Y
+      if (edge(2)) {
+        // X: interact if near prompt, else reload (or lights in car)
+        if (this.nearbyAction) this.interact();
+        else if (this.player.veh) this.toggleLights();
+        else this.startReload();
+      }
+      if (edge(0) && !this.player.veh) this.toggleAim(); // A on foot toggles aim
+      if (edge(4)) this.cycleWeapon(-1); // LB
+      if (edge(5)) this.cycleWeapon(1); // RB
+    }
+    this.gpFire = !this.player.veh && (b(1) || b(7)); // B or RT
+    this.gpBrake = Boolean(this.player.veh && b(1)); // B handbrake in car
+    this.gpSprint = b(0) || b(10); // A (nitro in car) or L3
+    this.gpPrevBtns = gp.buttons.map((_, idx) => b(idx));
+  }
+
   private getMovementVector(): { ix: number; iy: number; sprint: boolean } {
-    let ix = this.touchMove.x;
-    let iy = this.touchMove.y;
+    let ix = this.touchMove.x + this.gpMove.x;
+    let iy = this.touchMove.y + this.gpMove.y;
     if (this.keys.has(this.cfg.keys.up) || this.keys.has('ArrowUp')) iy -= 1;
     if (this.keys.has(this.cfg.keys.down) || this.keys.has('ArrowDown')) iy += 1;
     if (this.keys.has(this.cfg.keys.left) || this.keys.has('ArrowLeft')) ix -= 1;
@@ -1360,7 +1541,15 @@ export class GameEngine {
       ix /= mag;
       iy /= mag;
     }
-    const sprint = this.keys.has(this.cfg.keys.sprint) || this.keys.has('ShiftRight');
+    const stickSprint =
+      Math.hypot(this.touchMove.x, this.touchMove.y) > 0.84 ||
+      Math.hypot(this.gpMove.x, this.gpMove.y) > 0.84;
+    const sprint =
+      this.keys.has(this.cfg.keys.sprint) ||
+      this.keys.has('ShiftRight') ||
+      this.touchSprint ||
+      this.gpSprint ||
+      stickSprint;
     return { ix, iy, sprint };
   }
 
@@ -1435,9 +1624,12 @@ export class GameEngine {
       this.lockTarget = null;
     }
 
-    // Aim angle (lock target > mouse > movement)
+    // Aim angle (lock target > right stick > mouse > movement)
+    const stickAim = Math.hypot(this.touchAim.x, this.touchAim.y) > 0.18 ? this.touchAim : Math.hypot(this.gpAim.x, this.gpAim.y) > 0.18 ? this.gpAim : null;
     if (this.lockTarget) {
       p.ang = Math.atan2(this.lockTarget.y - p.y, this.lockTarget.x - p.x);
+    } else if (stickAim) {
+      p.ang = Math.atan2(stickAim.y, stickAim.x);
     } else if (this.mouseX || this.mouseY) {
       p.ang = Math.atan2(this.mouseWorldY - p.y, this.mouseWorldX - p.x);
     } else if (moving) {
@@ -1445,7 +1637,7 @@ export class GameEngine {
     }
 
     // Firing
-    const wantsFire = this.mouseDown || this.touchFire || this.keys.has('Space');
+    const wantsFire = this.mouseDown || this.touchFire || this.gpFire || this.keys.has('Space');
     if (wantsFire && p.fireCd <= 0 && p.reloadT <= 0) {
       this.fireWeapon();
     }
@@ -1459,13 +1651,18 @@ export class GameEngine {
     const throttle =
       (this.keys.has(this.cfg.keys.up) || this.keys.has('ArrowUp') ? 1 : 0) -
       (this.keys.has(this.cfg.keys.down) || this.keys.has('ArrowDown') ? 1 : 0) -
-      this.touchMove.y;
+      this.touchMove.y -
+      this.gpMove.y;
     const steerIn =
       (this.keys.has(this.cfg.keys.right) || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has(this.cfg.keys.left) || this.keys.has('ArrowLeft') ? 1 : 0) +
-      this.touchMove.x;
-    const handbrake = this.keys.has('Space') || this.touchBrake;
-    const nitroPressed = this.keys.has(this.cfg.keys.sprint) && v.nitro > 4 && throttle > 0.1;
+      this.touchMove.x +
+      this.gpMove.x;
+    const handbrake = this.keys.has('Space') || this.touchBrake || this.gpBrake;
+    const nitroPressed =
+      (this.keys.has(this.cfg.keys.sprint) || this.touchSprint || this.gpSprint) &&
+      v.nitro > 4 &&
+      throttle > 0.1;
 
     v.steer = clamp(steerIn, -1, 1);
     v.brake = handbrake || (throttle < -0.1 && v.v > 8);
@@ -2421,7 +2618,7 @@ export class GameEngine {
           this.bullets.splice(i, 1);
           continue;
         }
-        // Allow shooting civilian NPCs (GTA V sandbox style) with wanted star consequence
+        // Allow shooting civilian NPCs (sandbox style) with wanted star consequence
         for (const n of this.npcs) {
           if (n.dead) continue;
           if (Math.hypot(n.x - b.x, n.y - b.y) < 7.5) {
@@ -3126,6 +3323,15 @@ export class GameEngine {
         return;
       }
     }
+    if (j.kind === 'clear') {
+      const rem = this.enemies.filter(
+        (q) => !q.dead && !q.detained && !q.cuffed && q.faction === 'bandit' && Math.hypot(q.x - j.tx, q.y - j.ty) < 180
+      );
+      if (rem.length === 0) {
+        this.completeJob();
+        return;
+      }
+    }
     const d = Math.hypot(this.player.x - j.tx, this.player.y - j.ty);
     if ((j.kind === 'go' || j.kind === 'deliver' || j.kind === 'inspect') && d < 36) {
       this.completeJob();
@@ -3135,6 +3341,16 @@ export class GameEngine {
   private completeJob() {
     const j = this.activeJob;
     if (!j) return;
+    if (this.storySession && j.id === this.storySession.chapter.id) {
+      const doneCh = this.storySession.chapter;
+      const cb = this.storySession.onComplete;
+      this.activeJob = null;
+      this.audio.playCoin();
+      this.toast(`Capítulo completado: ${doneCh.title}`, 'good');
+      this.pushHud();
+      cb(doneCh);
+      return;
+    }
     this.inv.money += j.reward;
     this.addXp(55);
     this.audio.playCoin();
@@ -3796,16 +4012,6 @@ export class GameEngine {
             this.closePanel();
           },
         },
-        {
-          label: 'Turno de maderero (+4 madera, +$120)',
-          onClick: () => {
-            this.inv.wood += 4;
-            this.inv.money += 120;
-            this.audio.playCoin();
-            this.toast('¡Buen turno en el aserradero! (+$120)', 'good');
-            this.closePanel();
-          },
-        },
       ],
     });
   }
@@ -3816,23 +4022,6 @@ export class GameEngine {
       title: 'Yonke La Chatarra',
       subtitle: `Efectivo: $${this.inv.money}`,
       options: [
-        {
-          label: 'Trabajo: Recoger autopartes (+$150)',
-          variant: 'primary',
-          onClick: () => {
-            this.activeJob = {
-              id: `yonke_${Date.now()}`,
-              title: 'Entrega de chatarra',
-              desc: 'Lleva refacciones al Taller del centro.',
-              tx: (CX0 + PT * 3 + 5) * T,
-              ty: (CY0 + PT * 2 + 7) * T,
-              reward: 220,
-              kind: 'deliver',
-            };
-            this.toast('Misión iniciada: sigue el indicador dorado', 'info');
-            this.closePanel();
-          },
-        },
         {
           label: 'Vender chatarra de vehículo cercano (+$180)',
           disabled: !this.findNearestVehicle(55) || this.findNearestVehicle(55)?.owned,
@@ -4120,7 +4309,12 @@ export class GameEngine {
         },
         {
           label: 'Solicitar llamada de radio (Misión)',
-          sublabel: isMil ? 'Operativo militar en la sierra' : 'Servicio policial en la ciudad',
+          sublabel: isMil
+            ? 'Operativo militar en la sierra'
+            : isPol
+              ? 'Servicio policial en la ciudad'
+              : 'Solo disponible en servicio policial o militar',
+          disabled: !isPol && !isMil,
           onClick: () => {
             this.dispatchRadioCallout(isMil ? 'mil' : 'pol');
             this.closePanel();
@@ -4217,30 +4411,9 @@ export class GameEngine {
       options: [
         {
           label: 'Walkie-Talkie · Refuerzos y Arrestos',
-          sublabel: 'Pedir patrulla, soldados o esposar sospechoso',
+          sublabel: 'Pedir patrulla, soldados o misiones oficiales',
           variant: 'accent',
           onClick: () => this.openWalkiePanel(),
-        },
-        {
-          label: 'Pedir viaje de Taxi (+$180)',
-          sublabel: 'Recoge y lleva a un pasajero',
-          variant: 'primary',
-          onClick: () => {
-            const tx = (CX0 + rand(4, PT * NCX - 6)) * T;
-            const ty = (CY0 + rand(4, PT * NCY - 6)) * T;
-            this.activeJob = {
-              id: `taxi_${Date.now()}`,
-              title: 'Carrera de Taxi',
-              desc: 'Lleva al pasajero al punto dorado.',
-              tx,
-              ty,
-              reward: 180,
-              kind: 'deliver',
-              timer: 120,
-            };
-            this.toast('Viaje asignado · sigue la flecha dorada', 'good');
-            this.closePanel();
-          },
         },
         {
           label: 'GPS: Casa',
@@ -4336,6 +4509,8 @@ export class GameEngine {
         },
         {
           label: 'Cambiar de personaje',
+          sublabel: this.storySession ? 'No disponible durante Modo Historia' : 'Tu personaje creado de Modo Libre',
+          disabled: Boolean(this.storySession),
           variant: 'accent',
           onClick: () => this.openCharactersPanel(),
         },
@@ -4413,6 +4588,10 @@ export class GameEngine {
   }
 
   private openCharactersPanel() {
+    if (this.storySession) {
+      this.toast('El personaje creado no participa en Modo Historia', 'info');
+      return;
+    }
     this.openPanel({
       id: 'characters',
       title: 'Personajes guardados',
@@ -4527,6 +4706,7 @@ export class GameEngine {
   }
 
   public saveGame(silent = false) {
+    if (this.storySession) return;
     try {
       const payload = {
         v: 2,
