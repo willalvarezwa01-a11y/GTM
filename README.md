@@ -1,11 +1,17 @@
-<div align="center">
+# GTM · Grand Theft Madera
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Juego de mundo abierto en **2D y 3D** ambientado en Ciudad Madera, Chihuahua, preparado para web offline (PWA) y compilación automática a **APK de Android** desde GitHub.
 
-  <h1>Built with AI Studio</h2>
+## Cómo generar e instalar tu APK desde GitHub
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+1. Sube este proyecto a un repositorio en **GitHub**.
+2. Entra a la pestaña **Actions** de tu repositorio en GitHub.
+3. Selecciona el flujo **Build Android APK** (se ejecuta automático al subir cambios, o puedes darle a **Run workflow**).
+4. Al terminar (~2–4 min), abre la ejecución y descarga el archivo **`GT-Madera-APK`** en la sección **Artifacts**.
+5. Descomprime el `.zip` en tu teléfono e instala **`GT-Madera.apk`** (funciona sin conexión a internet).
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Scripts útiles
 
-</div>
+- `npm run dev` — Servidor local de desarrollo.
+- `npm run build` — Compila la versión web/PWA en `dist/`.
+- `npm run cap:sync` — Compila `dist/` y actualiza el proyecto nativo `android/`.
