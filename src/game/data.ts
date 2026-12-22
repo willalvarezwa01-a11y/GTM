@@ -28,7 +28,7 @@ export const CYE = CY0 + PT * NCY + RW - 1;
 export const inCity = (x: number, y: number) =>
   x >= CX0 && x <= CXE && y >= CY0 && y <= CYE;
 
-export const SOL_TILES = new Set([2, 4, 6, 7, 10, 11, 15]);
+export const SOL_TILES = new Set([2, 4, 7, 10, 11, 15]);
 export const BLOCK_BULLET_TILES = new Set([2, 4, 7, 10, 11]);
 export const TILE_HP_INIT: Record<number, number> = {
   2: 3,

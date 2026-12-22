@@ -1,3 +1,4 @@
+import { getBundledRadioSongs } from './customRadio';
 import { RADIO_STATIONS } from './data';
 import { GameConfig } from './types';
 
@@ -29,6 +30,7 @@ export class GameAudio {
 
   constructor(cfg: GameConfig) {
     this.cfg = cfg;
+    this.customSongs = getBundledRadioSongs();
   }
 
   public updateConfig(cfg: GameConfig) {
@@ -329,11 +331,25 @@ export class GameAudio {
       return RADIO_STATIONS[this.radioStation - 1].n;
     }
     const song = this.customSongs[this.customIndex % Math.max(1, this.customSongs.length)];
-    return song ? `MP3 · ${song.name.slice(0, 22)}` : 'Tus canciones';
+    return song ? `Tu Radio · ${song.name.slice(0, 22)}` : 'Tu Radio';
   }
 
   public isPlaying() {
     return this.radioStation > 0 && this.cfg.music === 1;
+  }
+
+  public getCustomSongs(): CustomSong[] {
+    return this.customSongs;
+  }
+
+  public getCurrentCustomIndex(): number {
+    return this.customIndex;
+  }
+
+  public playCustomSongAt(index: number) {
+    if (!this.customSongs.length) return;
+    this.customIndex = ((index % this.customSongs.length) + this.customSongs.length) % this.customSongs.length;
+    this.setStation(RADIO_STATIONS.length + 1);
   }
 
   public setStation(idx: number) {
@@ -373,6 +389,12 @@ export class GameAudio {
   public nextCustomSong() {
     if (!this.customSongs.length) return;
     this.customIndex = (this.customIndex + 1) % this.customSongs.length;
+    this.setStation(RADIO_STATIONS.length + 1);
+  }
+
+  public prevCustomSong() {
+    if (!this.customSongs.length) return;
+    this.customIndex = (this.customIndex - 1 + this.customSongs.length) % this.customSongs.length;
     this.setStation(RADIO_STATIONS.length + 1);
   }
 

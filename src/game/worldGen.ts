@@ -109,8 +109,11 @@ export function generateWorld(): WorldData {
     { x: 73 * T, y: 122 * T, label: 'Comandancia Municipal', kind: 'lbl' },
     { x: 110 * T, y: 121 * T, label: 'Cuartel Militar', kind: 'lbl' },
     { x: 16 * T, y: 134 * T, label: 'Presa Peñitas', kind: 'lbl' },
+    { x: 42 * T, y: 134 * T, label: 'Vertedero Peñitas', kind: 'lbl' },
     { x: 217 * T, y: -52 * T, label: 'Presón de Golondrinas', kind: 'lbl' },
     { x: 52 * T, y: -46 * T, label: 'Tres Ojitos', kind: 'lbl' },
+    { x: 18 * T, y: -39 * T, label: 'Arroyo Tres Ojitos', kind: 'lbl' },
+    { x: 36 * T, y: -2 * T, label: 'Arroyo La Cruz', kind: 'lbl' },
     { x: -40 * T, y: -15 * T, label: 'Nahuerachi', kind: 'lbl' },
     { x: -46 * T, y: 58 * T, label: 'Río Huápoca', kind: 'lbl' },
     { x: 108 * T, y: 184 * T, label: 'Río Sirupa', kind: 'lbl' },
@@ -316,10 +319,19 @@ export function generateWorld(): WorldData {
       if (dist < 0.92) setT(x, y, 6);
     }
   }
-  // Dam concrete wall & scenic road on eastern rim of Presa Peñitas
+  // Dam concrete wall & scenic road on eastern rim of Presa Peñitas + spillway tailraces
   for (let y = 118; y <= 152; y++) {
     setT(39, y, 16);
     setT(40, y, 16);
+    // Downstream concrete/stone apron & 3 active spillway chutes
+    const inChute = (y >= 125 && y <= 127) || (y >= 133 && y <= 135) || (y >= 141 && y <= 143);
+    if (inChute) {
+      setT(41, y, 6);
+      setT(42, y, 6);
+      setT(43, y, 14);
+    } else if (tt(41, y) !== 3 && tt(41, y) !== 16) {
+      setT(41, y, 14);
+    }
   }
   // Scenic boat pier on Presa Peñitas
   for (let x = 28; x <= 38; x++) setT(x, 134, 16);
@@ -352,13 +364,18 @@ export function generateWorld(): WorldData {
     setT(61, y, 13);
   }
 
-  // Presón de Golondrinas (NE scenic reservoir & cabin loop)
+  // Presón de Golondrinas (NE scenic reservoir & real weir dam outflow)
   for (let y = -74; y <= -28; y++) {
     for (let x = 190; x <= 246; x++) {
       const dist = Math.hypot((x - 217) / 22, (y + 52) / 17);
       if (dist < 1.25 && tt(x, y) !== 7) setT(x, y, hash2(x, y, 22) < 0.12 ? 2 : 0);
       if (dist < 0.88) setT(x, y, 6);
     }
+  }
+  // Concrete spillway weir & bridge on southern outflow of Presón de Golondrinas
+  for (let x = 212; x <= 222; x++) {
+    setT(x, -36, 16);
+    setT(x, -35, 16);
   }
   // Pier at Presón de Golondrinas
   for (let x = 196; x <= 204; x++) setT(x, -52, 16);
@@ -443,6 +460,74 @@ export function generateWorld(): WorldData {
     setT(15, y, 13);
   }
 
+  // Mountain Creeks (Arroyos): winding shallow streams with pebble banks & wooden trail bridges
+  const carveCreek = (pts: Array<[number, number]>, radius = 1.0) => {
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, y0] = pts[i];
+      const [x1, y1] = pts[i + 1];
+      const steps = Math.max(12, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2));
+      for (let s = 0; s <= steps; s++) {
+        const f = s / steps;
+        const cx = x0 + (x1 - x0) * f + Math.sin(f * Math.PI * 2 + i) * 1.4;
+        const cy = y0 + (y1 - y0) * f + Math.cos(f * Math.PI * 2 + i) * 1.1;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const tx = Math.round(cx + dx);
+            const ty = Math.round(cy + dy);
+            if (tx <= 3 - DX || tx >= TW - DX - 4 || ty <= 3 - DY || ty >= TH - DY - 4) continue;
+            if (inCity(tx, ty)) continue;
+            const d = Math.hypot(tx - cx, ty - cy);
+            const cur = tt(tx, ty);
+            if (cur === 3 || cur === 4 || cur === 9 || cur === 11 || cur === 12 || cur === 17) continue;
+            if (d <= radius) {
+              if (cur === 13 || cur === 16) setT(tx, ty, 16); // wooden/stone creek bridge over dirt road
+              else setT(tx, ty, 6);
+            } else if (d <= radius + 1.15 && cur !== 6 && cur !== 13 && cur !== 16 && cur !== 7) {
+              if (hash2(tx, ty, 71) < 0.55) setT(tx, ty, 14);
+            }
+          }
+        }
+      }
+    }
+  };
+  // Arroyo Tres Ojitos -> Río Huápoca (north of Nahuerachi)
+  carveCreek(
+    [
+      [40, -45],
+      [25, -40],
+      [5, -36],
+      [-20, -32],
+      [-45, -30],
+    ],
+    1.15
+  );
+  // Arroyo Cerro de la Cruz -> crosses Sierra trail & drains into Río Huápoca
+  carveCreek(
+    [
+      [71, 13],
+      [60, 4],
+      [42, -2],
+      [20, -4],
+      [2, -6],
+      [-22, -16],
+      [-44, -18],
+    ],
+    0.95
+  );
+  // Arroyo Golondrinas -> drains from Presón de Golondrinas south along eastern valley into Río Sirupa
+  carveCreek(
+    [
+      [217, -34],
+      [220, -14],
+      [230, 8],
+      [246, 32],
+      [248, 86],
+      [247, 138],
+      [236, 178],
+    ],
+    1.15
+  );
+
   // Río Sirupa (southern meandering river feeding Presa Peñitas)
   for (let x = -56; x <= 238; x++) {
     const cyRiver = Math.round(180 + Math.sin(x * 0.04) * 7 + Math.cos(x * 0.085) * 3);
@@ -476,6 +561,22 @@ export function generateWorld(): WorldData {
     if (tt(77, y) !== 16) setT(77, y, 3);
     if (tt(152, y) !== 16) setT(152, y, 13);
     if (tt(153, y) !== 16) setT(153, y, 13);
+  }
+
+  // Guarantee open walkable riverbanks/shores around all rivers, creeks, ponds & dams so swimming entry is always unobstructed
+  for (let y = 4 - DY; y < TH - DY - 4; y++) {
+    for (let x = 4 - DX; x < TW - DX - 4; x++) {
+      const cur = tt(x, y);
+      if (cur !== 2 && cur !== 7) continue;
+      if (
+        tt(x - 1, y) === 6 ||
+        tt(x + 1, y) === 6 ||
+        tt(x, y - 1) === 6 ||
+        tt(x, y + 1) === 6
+      ) {
+        setT(x, y, hash2(x, y, 83) < 0.45 ? 14 : 0);
+      }
+    }
   }
 
   // Clearing for Sawmill & Yonke
@@ -843,21 +944,40 @@ export function generateWorld(): WorldData {
     };
     switch (t) {
       case 0:
-      case 14:
-        speckled('#5d7f3e', '#769a4f');
+      case 14: {
+        const nearWater =
+          tt(x - 1, y) === 6 || tt(x + 1, y) === 6 || tt(x, y - 1) === 6 || tt(x, y + 1) === 6;
+        speckled(nearWater ? '#698a47' : '#5d7f3e', nearWater ? '#899f62' : '#769a4f');
         if (t === 14) {
-          drawRect(c, wx + 3, wy + 4, 5, 3, '#6a5f50');
-          drawRect(c, wx + 9, wy + 9, 4, 4, '#8a7d68');
-        } else if (h < 0.06) {
+          drawRect(c, wx + 2, wy + 3, 5, 3, '#7b7162');
+          drawRect(c, wx + 9, wy + 9, 4, 4, '#9a8e79');
+          drawRect(c, wx + 4, wy + 11, 3, 2, '#5a5247');
+        } else if (nearWater && h < 0.42) {
+          // Riverbank reeds / cattails (tules)
+          drawRect(c, wx + 3, wy + 5, 1, 7, '#3f6f2b');
+          drawRect(c, wx + 6, wy + 3, 1, 8, '#4a7f31');
+          drawRect(c, wx + 10, wy + 6, 1, 6, '#3b6627');
+          drawRect(c, wx + 6, wy + 2, 2, 3, '#704422');
+        } else if (h < 0.08) {
           drawRect(c, wx + 3, wy + 6, 10, 7, '#3b6829');
           drawRect(c, wx + 5, wy + 4, 6, 4, '#4f8536');
-        } else if (h < 0.19) {
+        } else if (h < 0.22) {
           const fc = ['#ffd400', '#ff6a9a', '#f7f7f7', '#b46aff'][(h * 100 | 0) % 4];
           drawRect(c, wx + 2 + ((hash2(x, y, 5) * 11) | 0), wy + 2 + ((hash2(x, y, 6) * 11) | 0), 2, 2, fc);
         }
         break;
+      }
       case 1:
         speckled('#3c592a', '#2c4420');
+        if (h < 0.1) {
+          // Fallen Sierra pine log
+          drawRect(c, wx + 2, wy + 10, 11, 3, '#5d3c20');
+          drawRect(c, wx + 3, wy + 10, 9, 1, '#7a512c');
+        } else if (h < 0.22) {
+          // Forest fern cluster
+          drawRect(c, wx + 5, wy + 6, 6, 4, '#2d5c2b');
+          drawRect(c, wx + 6, wy + 5, 4, 2, '#417d38');
+        }
         break;
       case 2: {
         speckled('#3c592a', '#2c4420');
@@ -933,15 +1053,23 @@ export function generateWorld(): WorldData {
         drawRect(c, wx, wy + 15, 16, 1, '#777772');
         drawRect(c, wx + 7, wy, 1, 16, 'rgba(0,0,0,0.08)');
         break;
-      case 6:
-        drawRect(c, wx, wy, 16, 16, '#27669c');
-        drawRect(c, wx + 2, wy + 4 + ((h * 6) | 0), 5, 1, '#5ca0d6');
-        drawRect(c, wx + 9, wy + 10, 4, 1, '#7cbbe8');
+      case 6: {
+        const edge =
+          tt(x - 1, y) !== 6 || tt(x + 1, y) !== 6 || tt(x, y - 1) !== 6 || tt(x, y + 1) !== 6;
+        const isSpillway = x >= 41 && x <= 42 && y >= 125 && y <= 143;
+        drawRect(c, wx, wy, 16, 16, isSpillway ? '#3a86b8' : edge ? '#3074ab' : '#245e91');
+        drawRect(c, wx + 2, wy + 4 + ((h * 6) | 0), 5, 1, isSpillway ? '#d8f3ff' : '#5ca0d6');
+        drawRect(c, wx + 9, wy + 10, 4, 1, isSpillway ? '#f0f9ff' : '#7cbbe8');
+        if (edge && h < 0.35) {
+          drawRect(c, wx + 3, wy + 11, 3, 2, 'rgba(186, 230, 253, 0.35)');
+        }
         break;
+      }
       case 7:
-        drawRect(c, wx, wy, 16, 16, '#6d655b');
-        drawRect(c, wx + 2, wy + 2, 11, 7, '#847b6e');
-        drawRect(c, wx + 1, wy + 11, 14, 4, '#544e46');
+        drawRect(c, wx, wy, 16, 16, '#625a51');
+        drawRect(c, wx + 2, wy + 2, 11, 7, '#877d70');
+        drawRect(c, wx + 4, wy + 3, 6, 3, '#9e9384');
+        drawRect(c, wx + 1, wy + 11, 14, 4, '#4b453e');
         break;
       case 8:
         speckled('#889b41', '#9db24d');

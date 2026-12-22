@@ -21,6 +21,7 @@ import {
   PROPERTY_LOTS_DEF,
   PT,
   RADIO_CALLS,
+  RADIO_STATIONS,
   RANCH_CORRAL,
   RANCH_HOUSE_X,
   RANCH_HOUSE_Y,
@@ -161,6 +162,7 @@ export class GameEngine {
     legHp: 100,
     crouching: false,
     inCover: false,
+    swimming: false,
     sniperMode: false,
     weaponId: 2,
     fireCd: 0,
@@ -232,6 +234,7 @@ export class GameEngine {
   private mouseY = 0;
   private mouseWorldX = 0;
   private mouseWorldY = 0;
+  private mouseAimActive = false;
   private mouseDown = false;
   private rightMouseDown = false;
   private aimToggle = false;
@@ -256,9 +259,9 @@ export class GameEngine {
   // Bound event listeners
   private onKeyDownBound: (e: KeyboardEvent) => void;
   private onKeyUpBound: (e: KeyboardEvent) => void;
-  private onMouseMoveBound: (e: MouseEvent) => void;
-  private onMouseDownBound: (e: MouseEvent) => void;
-  private onMouseUpBound: (e: MouseEvent) => void;
+  private onMouseMoveBound: (e: PointerEvent) => void;
+  private onMouseDownBound: (e: PointerEvent) => void;
+  private onMouseUpBound: (e: PointerEvent) => void;
   private onContextMenuBound: (e: MouseEvent) => void;
   private onWheelBound: (e: WheelEvent) => void;
   private onBlurBound: () => void;
@@ -295,6 +298,7 @@ export class GameEngine {
     this.onMouseMoveBound = (e) => this.handleMouseMove(e);
     this.onMouseDownBound = (e) => this.handleMouseDown(e);
     this.onMouseUpBound = (e) => {
+      if (e.pointerType === 'touch') return;
       if (e.button === 0) this.mouseDown = false;
       if (e.button === 2) {
         this.rightMouseDown = false;
@@ -308,6 +312,7 @@ export class GameEngine {
       this.keys.clear();
       this.mouseDown = false;
       this.rightMouseDown = false;
+      this.mouseAimActive = false;
       this.touchMove = { x: 0, y: 0 };
       this.touchAim = { x: 0, y: 0 };
       this.touchFire = false;
@@ -318,10 +323,10 @@ export class GameEngine {
 
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
-    canvas.addEventListener('mousemove', this.onMouseMoveBound);
-    canvas.addEventListener('mousedown', this.onMouseDownBound);
+    canvas.addEventListener('pointermove', this.onMouseMoveBound);
+    canvas.addEventListener('pointerdown', this.onMouseDownBound);
     canvas.addEventListener('contextmenu', this.onContextMenuBound);
-    window.addEventListener('mouseup', this.onMouseUpBound);
+    window.addEventListener('pointerup', this.onMouseUpBound);
     canvas.addEventListener('wheel', this.onWheelBound, { passive: true });
     window.addEventListener('blur', this.onBlurBound);
     window.addEventListener('resize', this.onResizeBound);
@@ -336,10 +341,10 @@ export class GameEngine {
     cancelAnimationFrame(this.raf);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
-    this.canvas.removeEventListener('mousemove', this.onMouseMoveBound);
-    this.canvas.removeEventListener('mousedown', this.onMouseDownBound);
+    this.canvas.removeEventListener('pointermove', this.onMouseMoveBound);
+    this.canvas.removeEventListener('pointerdown', this.onMouseDownBound);
     this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
-    window.removeEventListener('mouseup', this.onMouseUpBound);
+    window.removeEventListener('pointerup', this.onMouseUpBound);
     this.canvas.removeEventListener('wheel', this.onWheelBound);
     window.removeEventListener('blur', this.onBlurBound);
     window.removeEventListener('resize', this.onResizeBound);
@@ -614,6 +619,10 @@ export class GameEngine {
     this.touchBrake = brake;
     if (aim) this.touchAim = aim;
     this.touchSprint = sprint;
+    if (Math.hypot(move.x, move.y) > 0.08 || fire || brake || sprint) {
+      this.mouseAimActive = false;
+      this.mouseDown = false;
+    }
   }
 
   public triggerAction(action: string) {
@@ -636,6 +645,8 @@ export class GameEngine {
     else if (action === 'gearUp') this.shiftGear(1);
     else if (action === 'gearDown') this.shiftGear(-1);
     else if (action === 'radio') this.cycleRadio();
+    else if (action === 'nextSong') this.nextRadioSong();
+    else if (action === 'radioMenu') this.openRadioPanel();
     else if (action === 'phone') this.openPhonePanel();
     else if (action === 'inv') this.openInventoryPanel();
     else if (action === 'settings') this.openSettingsPanel();
@@ -646,6 +657,10 @@ export class GameEngine {
     else if (action === 'walkie') this.openWalkiePanel();
     else if (action === 'backup') this.requestBackup();
     else if (action === 'arrest') this.tryQuickArrest();
+  }
+
+  public getAudio(): GameAudio {
+    return this.audio;
   }
 
   public setPanelOpen(open: boolean) {
@@ -692,18 +707,50 @@ export class GameEngine {
       wanted?: number;
       arrests?: number;
       weaponId?: number;
+      ownedWeapons?: number[];
       mags?: Record<number, number>;
       grenades?: number;
+      weather?: WeatherKind;
+      role?: 'civil' | 'pol' | 'mil';
+      onDuty?: boolean;
     }
   ) {
     if (Number.isFinite(wx)) this.player.x = clamp(wx, (-DX + 3) * T, (TW - DX - 3) * T);
     if (Number.isFinite(wy)) this.player.y = clamp(wy, (-DY + 3) * T, (TH - DY - 3) * T);
     if (Number.isFinite(ang)) this.player.ang = ang;
     this.player.veh = null;
+    this.player.swimming = this.world.tt(Math.floor(this.player.x / T), Math.floor(this.player.y / T)) === 6;
     if (typeof dayTimeMin === 'number' && Number.isFinite(dayTimeMin)) {
       this.dayTimeMin = ((dayTimeMin % 1440) + 1440) % 1440;
     }
     if (stats) {
+      if (stats.weather && (stats.weather === 'despejado' || stats.weather === 'lluvia' || stats.weather === 'sierra')) {
+        if (this.cfg.weather !== stats.weather) {
+          this.updateConfig({ weather: stats.weather });
+        }
+      }
+      if (stats.role === 'civil' || stats.role === 'pol' || stats.role === 'mil') {
+        this.player.role = stats.role;
+      }
+      if (typeof stats.onDuty === 'boolean') {
+        this.player.onDuty = stats.onDuty;
+        if (this.player.onDuty && this.player.role === 'pol') {
+          this.player.pc = '#1f4e8c';
+          this.player.pp = '#0f172a';
+          this.player.ph = '#172554';
+        } else if (this.player.onDuty && this.player.role === 'mil') {
+          this.player.pc = '#4a5a3a';
+          this.player.pp = '#2f3d23';
+          this.player.ph = '#364528';
+        }
+      }
+      if (Array.isArray(stats.ownedWeapons)) {
+        for (const wid of stats.ownedWeapons) {
+          if (typeof wid === 'number' && WEAPONS[wid]) {
+            this.player.ownedWeapons.add(wid);
+          }
+        }
+      }
       if (typeof stats.hp === 'number' && Number.isFinite(stats.hp)) {
         this.player.hp = clamp(stats.hp, 10, this.player.maxHp);
       }
@@ -757,6 +804,7 @@ export class GameEngine {
       vest: Math.round(this.player.vest),
       money: Math.round(this.inv.money),
       wanted: this.player.wanted,
+      arrests: this.cases.length,
       onDuty: this.player.onDuty,
       role: this.player.role,
       weaponId: this.player.weaponId,
@@ -845,6 +893,7 @@ export class GameEngine {
         crouching: this.player.crouching,
         aiming: this.isAiming(),
         inCover: this.player.inCover,
+        swimming: this.player.swimming,
         sniperMode: this.player.sniperMode,
         inHome: this.player.inHome,
         insideBuildingId: this.player.insideBuildingId,
@@ -1195,6 +1244,92 @@ export class GameEngine {
         homeY: fy,
       });
     }
+    // Ducks & fish on dams, lakes, and rivers
+    const waterAnchors = [
+      { x: 25, y: 136 }, // Presa Peñitas
+      { x: 204, y: -42 }, // Presón de Golondrinas
+      { x: 215, y: 27 }, // Laguna El 3
+      { x: -45, y: 20 }, // Río Huápoca
+      { x: 237, y: 110 }, // Río Sirupa
+    ];
+    for (let i = 0; i < 14; i++) {
+      const anchor = waterAnchors[i % waterAnchors.length];
+      let fx = (anchor.x + rand(-5, 5)) * T;
+      let fy = (anchor.y + rand(-6, 6)) * T;
+      if (this.world.tt(Math.floor(fx / T), Math.floor(fy / T)) !== 6) {
+        fx = anchor.x * T;
+        fy = anchor.y * T;
+      }
+      this.fauna.push({
+        id: this.nextId++,
+        kind: 'duck',
+        x: fx,
+        y: fy,
+        vx: rand(-8, 8),
+        vy: rand(-8, 8),
+        ang: rand(0, Math.PI * 2),
+        hp: 10,
+        timer: rand(1, 4),
+        homeX: fx,
+        homeY: fy,
+      });
+    }
+    for (let i = 0; i < 16; i++) {
+      const anchor = waterAnchors[i % waterAnchors.length];
+      const fx = (anchor.x + rand(-4, 4)) * T;
+      const fy = (anchor.y + rand(-5, 5)) * T;
+      this.fauna.push({
+        id: this.nextId++,
+        kind: 'fish',
+        x: fx,
+        y: fy,
+        vx: rand(-12, 12),
+        vy: rand(-12, 12),
+        ang: rand(0, Math.PI * 2),
+        hp: 5,
+        timer: rand(1, 3),
+        homeX: fx,
+        homeY: fy,
+      });
+    }
+    // Rabbits in valleys & meadows
+    for (let i = 0; i < 12; i++) {
+      const fx = rand(-25, 215) * T;
+      const fy = rand(-45, 175) * T;
+      if (this.isSolidTile(fx, fy, false)) continue;
+      this.fauna.push({
+        id: this.nextId++,
+        kind: 'rabbit',
+        x: fx,
+        y: fy,
+        vx: 0,
+        vy: 0,
+        ang: rand(0, Math.PI * 2),
+        hp: 8,
+        timer: rand(1, 3),
+        homeX: fx,
+        homeY: fy,
+      });
+    }
+    // Coyotes in Sierra hills and eastern valleys
+    for (let i = 0; i < 7; i++) {
+      const fx = (i < 4 ? rand(-30, 32) : rand(190, 224)) * T;
+      const fy = rand(-20, 145) * T;
+      if (this.isSolidTile(fx, fy, false)) continue;
+      this.fauna.push({
+        id: this.nextId++,
+        kind: 'coyote',
+        x: fx,
+        y: fy,
+        vx: 0,
+        vy: 0,
+        ang: rand(0, Math.PI * 2),
+        hp: 35,
+        timer: rand(1, 4),
+        homeX: fx,
+        homeY: fy,
+      });
+    }
 
     // Scattered pickups in Sierra
     this.worldItems.push(
@@ -1293,10 +1428,11 @@ export class GameEngine {
     return false;
   }
 
-  private isSolidTile(wx: number, wy: number): boolean {
+  private isSolidTile(wx: number, wy: number, allowWater = false): boolean {
     const tx = Math.floor(wx / T);
     const ty = Math.floor(wy / T);
     const t = this.world.tt(tx, ty);
+    if (!allowWater && t === 6) return true;
     if (SOL_TILES.has(t)) return true;
     if (t === 12 && this.isSolidFurnitureAt(wx, wy)) return true;
     return false;
@@ -1320,24 +1456,31 @@ export class GameEngine {
     return true;
   }
 
-  private moveWithCollision(x: number, y: number, dx: number, dy: number, r: number): { x: number; y: number; hit: boolean } {
+  private moveWithCollision(
+    x: number,
+    y: number,
+    dx: number,
+    dy: number,
+    r: number,
+    allowWater = false
+  ): { x: number; y: number; hit: boolean } {
     let hit = false;
     let nx = x + dx;
     if (
-      this.isSolidTile(nx - r, y - r) ||
-      this.isSolidTile(nx + r, y - r) ||
-      this.isSolidTile(nx - r, y + r) ||
-      this.isSolidTile(nx + r, y + r)
+      this.isSolidTile(nx - r, y - r, allowWater) ||
+      this.isSolidTile(nx + r, y - r, allowWater) ||
+      this.isSolidTile(nx - r, y + r, allowWater) ||
+      this.isSolidTile(nx + r, y + r, allowWater)
     ) {
       nx = x;
       hit = true;
     }
     let ny = y + dy;
     if (
-      this.isSolidTile(nx - r, ny - r) ||
-      this.isSolidTile(nx + r, ny - r) ||
-      this.isSolidTile(nx - r, ny + r) ||
-      this.isSolidTile(nx + r, ny + r)
+      this.isSolidTile(nx - r, ny - r, allowWater) ||
+      this.isSolidTile(nx + r, ny - r, allowWater) ||
+      this.isSolidTile(nx - r, ny + r, allowWater) ||
+      this.isSolidTile(nx + r, ny + r, allowWater)
     ) {
       ny = y;
       hit = true;
@@ -1422,7 +1565,6 @@ export class GameEngine {
       return;
     }
 
-    this.pollGamepad2D();
     this.pollGamepad2D();
     if (this.mode === 'playing' && !this.panelOpen) {
       if (this.player.veh) {
@@ -1587,22 +1729,32 @@ export class GameEngine {
       if (p.hp <= 0) this.killPlayer('Desangrado');
     }
 
-    let speed = 78;
-    if (canSprint) speed = 122;
-    else if (p.crouching) speed = 46;
+    const tileUnder = this.world.tt(Math.floor(p.x / T), Math.floor(p.y / T));
+    p.swimming = !p.veh && p.insideBuildingId < 0 && tileUnder === 6;
+
+    let speed = p.swimming ? 56 : 78;
+    if (canSprint) speed = p.swimming ? 84 : 122;
+    else if (p.crouching && !p.swimming) speed = 46;
     if (p.legHp < 50) speed *= 0.72;
 
     if (moving) {
-      const res = this.moveWithCollision(p.x, p.y, ix * speed * dt, iy * speed * dt, 4.5);
+      const res = this.moveWithCollision(p.x, p.y, ix * speed * dt, iy * speed * dt, 4.5, true);
       p.x = res.x;
       p.y = res.y;
-      p.walk += dt * (canSprint ? 1.7 : 1.05);
+      p.walk += dt * (p.swimming ? 1.25 : canSprint ? 1.7 : 1.05);
       p.stepT -= dt;
       if (p.stepT <= 0) {
-        p.stepT = canSprint ? 0.24 : 0.34;
+        p.stepT = p.swimming ? 0.28 : canSprint ? 0.24 : 0.34;
         const t = this.world.tt(Math.floor(p.x / T), Math.floor(p.y / T));
-        this.audio.playStep(t === 3 || t === 5);
+        if (t === 6) {
+          this.spawnParticle(p.x, p.y, rand(-10, 10), rand(-10, 10), '#bae6fd', 4.5, 0.48, 'ring');
+          this.audio.tone(210, 0.05, 'sine', 0.03);
+        } else {
+          this.audio.playStep(t === 3 || t === 5);
+        }
       }
+    } else if (p.swimming && Math.random() < dt * 1.4) {
+      this.spawnParticle(p.x, p.y, 0, 0, '#93c5fd', 4.2, 0.55, 'ring');
     }
     this.pushActorOutOfVehicles(p, 4.8);
 
@@ -1630,7 +1782,7 @@ export class GameEngine {
       p.ang = Math.atan2(this.lockTarget.y - p.y, this.lockTarget.x - p.x);
     } else if (stickAim) {
       p.ang = Math.atan2(stickAim.y, stickAim.x);
-    } else if (this.mouseX || this.mouseY) {
+    } else if (this.mouseAimActive) {
       p.ang = Math.atan2(this.mouseWorldY - p.y, this.mouseWorldX - p.x);
     } else if (moving) {
       p.ang = Math.atan2(iy, ix);
@@ -1668,7 +1820,8 @@ export class GameEngine {
     v.brake = handbrake || (throttle < -0.1 && v.v > 8);
 
     const tHere = this.world.tt(Math.floor(v.x / T), Math.floor(v.y / T));
-    const offRoadMul = tHere === 3 || tHere === 5 ? 1 : tHere === 13 ? 0.88 : 0.72;
+    const inWater = tHere === 6;
+    const offRoadMul = inWater ? 0.32 : tHere === 3 || tHere === 5 || tHere === 16 ? 1 : tHere === 13 ? 0.88 : 0.72;
     const baseMax = 165 * v.mul * offRoadMul;
     const gearCap = v.trans === 'manual' ? (v.gear === -1 ? 58 : v.gear === 0 ? 0 : (baseMax * v.gear) / 5) : baseMax;
     const maxSpd = nitroPressed ? gearCap * 1.32 : gearCap;
@@ -1715,6 +1868,12 @@ export class GameEngine {
     if (handbrake) {
       v.v *= Math.exp(-4.5 * dt);
     }
+    if (inWater) {
+      v.v *= Math.exp(-2.8 * dt);
+      if (Math.abs(v.v) > 8 && Math.random() < dt * 12) {
+        this.spawnParticle(v.x, v.y, rand(-24, 24), rand(-24, 24), '#bae6fd', 3.4, 0.38, 'ring');
+      }
+    }
 
     // Steering scaled smoothly with speed
     const turnDir = v.v >= -1 ? 1 : -1;
@@ -1735,7 +1894,7 @@ export class GameEngine {
     // Move & collide (tiles + solid vehicle-to-vehicle hull collisions)
     const prevX = v.x;
     const prevY = v.y;
-    const res = this.moveWithCollision(v.x, v.y, Math.cos(v.a) * v.v * dt, Math.sin(v.a) * v.v * dt, v.wid * 0.56);
+    const res = this.moveWithCollision(v.x, v.y, Math.cos(v.a) * v.v * dt, Math.sin(v.a) * v.v * dt, v.wid * 0.56, true);
     v.x = res.x;
     v.y = res.y;
     const vehHit = this.resolveVehicleCollisions(v);
@@ -2566,27 +2725,50 @@ export class GameEngine {
         if (a.y < (-DY + 5) * T || a.y > (TH - DY - 5) * T) a.vy *= -1;
         continue;
       }
+      if (a.kind === 'duck' || a.kind === 'fish') {
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          a.timer = rand(1.5, 4.2);
+          const ang = Math.atan2(a.homeY - a.y, a.homeX - a.x) + rand(-1.3, 1.3);
+          const sp = a.kind === 'fish' ? rand(10, 20) : rand(6, 13);
+          a.vx = Math.cos(ang) * sp;
+          a.vy = Math.sin(ang) * sp;
+          a.ang = ang;
+        }
+        const nx = a.x + a.vx * dt;
+        const ny = a.y + a.vy * dt;
+        if (this.world.tt(Math.floor(nx / T), Math.floor(ny / T)) === 6) {
+          a.x = nx;
+          a.y = ny;
+        } else {
+          a.vx = -a.vx;
+          a.vy = -a.vy;
+          a.ang = Math.atan2(a.vy, a.vx);
+        }
+        continue;
+      }
       a.timer -= dt;
       const dToP = Math.hypot(this.player.x - a.x, this.player.y - a.y);
-      if (a.kind === 'deer' && dToP < 65) {
+      if ((a.kind === 'deer' || a.kind === 'rabbit' || a.kind === 'coyote') && dToP < (a.kind === 'rabbit' ? 54 : 68)) {
         const flee = Math.atan2(a.y - this.player.y, a.x - this.player.x);
-        a.vx = Math.cos(flee) * 65;
-        a.vy = Math.sin(flee) * 65;
+        const fleeSp = a.kind === 'rabbit' ? 76 : a.kind === 'coyote' ? 68 : 65;
+        a.vx = Math.cos(flee) * fleeSp;
+        a.vy = Math.sin(flee) * fleeSp;
         a.ang = flee;
       } else if (a.timer <= 0) {
-        a.timer = rand(2, 5);
-        if (Math.random() < 0.45) {
+        a.timer = rand(1.8, 4.8);
+        if (Math.random() < 0.42) {
           a.vx = 0;
           a.vy = 0;
         } else {
           const ang = Math.atan2(a.homeY - a.y, a.homeX - a.x) + rand(-1.5, 1.5);
-          const sp = a.kind === 'cow' || a.kind === 'bull' ? 12 : 20;
+          const sp = a.kind === 'cow' || a.kind === 'bull' ? 12 : a.kind === 'rabbit' ? 28 : 22;
           a.vx = Math.cos(ang) * sp;
           a.vy = Math.sin(ang) * sp;
           a.ang = ang;
         }
       }
-      const res = this.moveWithCollision(a.x, a.y, a.vx * dt, a.vy * dt, 3.5);
+      const res = this.moveWithCollision(a.x, a.y, a.vx * dt, a.vy * dt, 3.5, false);
       a.x = res.x;
       a.y = res.y;
     }
@@ -3051,9 +3233,10 @@ export class GameEngine {
     if (!v) return;
     const ox = v.x + Math.cos(v.a - Math.PI / 2) * (v.wid + 6);
     const oy = v.y + Math.sin(v.a - Math.PI / 2) * (v.wid + 6);
-    this.player.x = this.isSolidTile(ox, oy) ? v.x : ox;
-    this.player.y = this.isSolidTile(ox, oy) ? v.y : oy;
+    this.player.x = this.isSolidTile(ox, oy, true) ? v.x : ox;
+    this.player.y = this.isSolidTile(ox, oy, true) ? v.y : oy;
     this.player.veh = null;
+    this.player.swimming = this.world.tt(Math.floor(this.player.x / T), Math.floor(this.player.y / T)) === 6;
     v.siren = 0;
     this.audio.updateEngine(false, 0, 0);
     this.audio.updateSiren(false, 0);
@@ -3104,6 +3287,86 @@ export class GameEngine {
     const name = this.audio.cycleStation();
     this.toast(`Radio: ${name}`, 'info');
     this.pushHud();
+  }
+
+  private nextRadioSong() {
+    if (this.audio.getCustomSongs().length > 0 && this.audio.isCustomStation()) {
+      this.audio.nextCustomSong();
+      this.toast(`♪ ${this.audio.getStationName()}`, 'info');
+      this.pushHud();
+    } else {
+      this.cycleRadio();
+    }
+  }
+
+  public openRadioPanel() {
+    const songs = this.audio.getCustomSongs();
+    const curStation = this.audio.getStationIndex();
+    const curSongIdx = this.audio.getCurrentCustomIndex();
+    const options: PanelOption[] = [
+      {
+        label: 'Apagar Radio',
+        variant: curStation === 0 ? 'primary' : 'default',
+        onClick: () => {
+          this.audio.setStation(0);
+          this.pushHud();
+          this.openRadioPanel();
+        },
+      },
+      ...RADIO_STATIONS.map((st, idx) => ({
+        label: st.n,
+        sublabel: 'Estación local de Ciudad Madera',
+        variant: (curStation === idx + 1 ? 'primary' : 'default') as PanelOption['variant'],
+        onClick: () => {
+          this.audio.setStation(idx + 1);
+          this.pushHud();
+          this.openRadioPanel();
+        },
+      })),
+      {
+        label: 'Cargar canciones desde tu dispositivo (.mp3 / .m4a / .ogg)',
+        sublabel: 'También puedes meter canciones en la carpeta canciones-radio/ antes de compilar el APK',
+        variant: 'accent',
+        onClick: () => {
+          const input = document.createElement('input');
+          input.type = 'file';
+          input.accept = 'audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm';
+          input.multiple = true;
+          input.onchange = () => {
+            if (input.files && input.files.length > 0) {
+              this.audio.addCustomSongs(input.files);
+              this.toast(`Añadidas ${input.files.length} canción(es) a Tu Radio`, 'good');
+              this.pushHud();
+              this.openRadioPanel();
+            }
+          };
+          input.click();
+        },
+      },
+      ...songs.map((song, idx) => ({
+        label: `♪ ${song.name}`,
+        sublabel: 'Tu Radio (canciones-radio)',
+        variant: (
+          this.audio.isCustomStation() && curSongIdx === idx ? 'primary' : 'default'
+        ) as PanelOption['variant'],
+        onClick: () => {
+          this.audio.playCustomSongAt(idx);
+          this.pushHud();
+          this.openRadioPanel();
+        },
+      })),
+    ];
+
+    this.openPanel({
+      id: 'radio',
+      title: 'Radio y Canciones',
+      subtitle: `Actual: ${this.audio.getStationName()}`,
+      description:
+        songs.length > 0
+          ? `${songs.length} canción(es) listas en Tu Radio.`
+          : 'Mete archivos .mp3/.m4a/.ogg en canciones-radio/ antes de hacer el APK o cárgalos aquí.',
+      options,
+    });
   }
 
   private cycleLockTarget() {
@@ -4673,6 +4936,12 @@ export class GameEngine {
           },
         },
         {
+          label: `Emisoras y Tu Radio (${this.audio.getCustomSongs().length} canciones)`,
+          sublabel: `Escuchando: ${this.audio.getStationName()}`,
+          variant: 'accent',
+          onClick: () => this.openRadioPanel(),
+        },
+        {
           label: `Controles táctiles: ${this.cfg.showTouch}`,
           onClick: () => {
             const order: GameConfig['showTouch'][] = ['auto', 'si', 'no'];
@@ -4805,6 +5074,7 @@ export class GameEngine {
       legHp: p.legHp,
       stamina: Math.round(p.stamina),
       inCover: p.inCover,
+      swimming: p.swimming,
       crouching: p.crouching,
       aiming: this.isAiming(),
       sniperMode: p.sniperMode,
@@ -4964,15 +5234,19 @@ export class GameEngine {
     this.keys.delete(e.code);
   }
 
-  private handleMouseMove(e: MouseEvent) {
+  private handleMouseMove(e: PointerEvent) {
+    if (e.pointerType === 'touch') return;
     const rect = this.canvas.getBoundingClientRect();
     this.mouseX = e.clientX - rect.left;
     this.mouseY = e.clientY - rect.top;
+    this.mouseAimActive = true;
   }
 
-  private handleMouseDown(e: MouseEvent) {
+  private handleMouseDown(e: PointerEvent) {
+    if (e.pointerType === 'touch') return;
     if (this.panelOpen || this.mode !== 'playing') return;
     this.audio.unlock();
+    this.mouseAimActive = true;
     if (e.button === 0) {
       this.mouseDown = true;
     } else if (e.button === 2 && !this.player.veh) {

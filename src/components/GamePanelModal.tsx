@@ -9,7 +9,7 @@ interface GamePanelModalProps {
 export function GamePanelModal({ panel, onClose }: GamePanelModalProps) {
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div

@@ -6,10 +6,16 @@ import { GameEngine } from '../game/engine';
 interface FullMapModalProps {
   engine: GameEngine;
   hasWaypoint: boolean;
+  onWaypointChanged?: () => void;
   onClose: () => void;
 }
 
-export function FullMapModal({ engine, hasWaypoint, onClose }: FullMapModalProps) {
+export function FullMapModal({
+  engine,
+  hasWaypoint,
+  onWaypointChanged,
+  onClose,
+}: FullMapModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -33,13 +39,14 @@ export function FullMapModal({ engine, hasWaypoint, onClose }: FullMapModalProps
     const wx = tx * T;
     const wy = ty * T;
     engine.setWaypoint(wx, wy, engine.world.zoneNameAt(wx, wy));
+    onWaypointChanged?.();
     const ctx = c.getContext('2d');
     if (ctx) engine.drawMinimap(ctx, c.width, c.height, true);
   };
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -52,7 +59,7 @@ export function FullMapModal({ engine, hasWaypoint, onClose }: FullMapModalProps
               Mapa de Ciudad Madera
             </h2>
             <p className="mt-1 text-xs text-[#eef2f5]/65">
-              Haz clic en cualquier punto para fijar tu GPS
+              Toca cualquier punto para fijar tu GPS
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -61,6 +68,7 @@ export function FullMapModal({ engine, hasWaypoint, onClose }: FullMapModalProps
                 type="button"
                 onClick={() => {
                   engine.clearWaypoint();
+                  onWaypointChanged?.();
                   const c = canvasRef.current;
                   if (c) {
                     const ctx = c.getContext('2d');
@@ -90,7 +98,7 @@ export function FullMapModal({ engine, hasWaypoint, onClose }: FullMapModalProps
             width={660}
             height={504}
             onClick={handleMapClick}
-            className="w-full max-h-[62vh] object-contain rounded border border-white/15 cursor-crosshair pixel-canvas bg-[#142019]"
+            className="w-auto max-w-full max-h-[62vh] aspect-[660/504] rounded border border-white/15 cursor-crosshair pixel-canvas bg-[#142019]"
           />
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-[#eef2f5]/75">
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-[#38d36e] inline-block" /> Casa</span>

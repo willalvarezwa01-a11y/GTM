@@ -1,19 +1,21 @@
-import { Box, Film, Play, RotateCcw } from 'lucide-react';
+import { Box, Film, Layers, Play, RotateCcw } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
   hasSave: boolean;
-  onContinue: () => void;
-  onNewGame: () => void;
-  onPlay3D: () => void;
+  onContinue2D: () => void;
+  onContinue3D: () => void;
+  onNewGame2D: () => void;
+  onNewGame3D: () => void;
   onOpenStoryMode: () => void;
 }
 
 export function TitleScreen({
   hasSave,
-  onContinue,
-  onNewGame,
-  onPlay3D,
+  onContinue2D,
+  onContinue3D,
+  onNewGame2D,
+  onNewGame3D,
   onOpenStoryMode,
 }: TitleScreenProps) {
   return (
@@ -27,7 +29,7 @@ export function TitleScreen({
       {/* Center-left hero title over live animated town */}
       <div className="max-w-2xl animate-fade-up">
         <p className="text-xs font-semibold tracking-[0.26em] text-[#f5b841] mb-3">
-          MUNDO ABIERTO 2D / 3D
+          MUNDO ABIERTO ENLAZADO · 3D & 2D
         </p>
         <h1
           className="font-display font-extrabold leading-[0.88] tracking-tight text-[#eef2f5] drop-shadow-[0_6px_28px_rgba(0,0,0,0.65)]"
@@ -38,7 +40,7 @@ export function TitleScreen({
           <span className="text-[#f5b841]">Madera</span>
         </h1>
         <p className="mt-5 max-w-md text-sm md:text-base leading-relaxed text-[#eef2f5]/85">
-          Explora de Nahuerachi y Tres Ojitos hasta Presón de Golondrinas, Presa Peñitas, Río Huápoca y Río Sirupa. Vive el Modo Historia de tres protagonistas o patrulla en policía y ejército.
+          Recorre la sierra entre montes, valles, ríos, arroyos, Presa Peñitas y Presón de Golondrinas. Juega en 3D o 2D enlazados, nada en los ríos, vive el Modo Historia o patrulla en policía y ejército.
         </p>
 
         <div className="mt-8 flex flex-wrap items-center gap-3">
@@ -46,30 +48,56 @@ export function TitleScreen({
             <>
               <button
                 type="button"
-                onClick={onContinue}
-                className="flex items-center gap-2.5 bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] font-bold text-sm px-6 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={onContinue3D}
+                className="flex items-center gap-2.5 bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] font-bold text-sm px-5 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-current" />
-                Continuar partida
+                <Box className="w-4 h-4" />
+                Continuar en 3D
               </button>
               <button
                 type="button"
-                onClick={onNewGame}
-                className="flex items-center gap-2 bg-[#0b1014]/75 hover:bg-[#172128] text-[#eef2f5] border border-white/20 font-semibold text-sm px-5 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={onContinue2D}
+                className="flex items-center gap-2 bg-[#0f2938]/90 hover:bg-[#174057] text-[#48c6ff] border border-[#48c6ff]/50 font-bold text-sm px-5 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <RotateCcw className="w-4 h-4" />
-                Nueva partida
+                <Play className="w-4 h-4 fill-current" />
+                Continuar en 2D
+              </button>
+              <button
+                type="button"
+                onClick={onNewGame3D}
+                className="flex items-center gap-2 bg-[#0b1014]/75 hover:bg-[#172128] text-[#eef2f5] border border-white/20 font-semibold text-sm px-4 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4 text-[#f5b841]" />
+                Nueva en 3D
+              </button>
+              <button
+                type="button"
+                onClick={onNewGame2D}
+                className="flex items-center gap-2 bg-[#0b1014]/75 hover:bg-[#172128] text-[#eef2f5] border border-white/20 font-semibold text-sm px-4 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Layers className="w-4 h-4 text-[#48c6ff]" />
+                Nueva en 2D
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={onNewGame}
-              className="flex items-center gap-2.5 bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] font-bold text-sm px-7 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              Jugar ahora
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onNewGame3D}
+                className="flex items-center gap-2.5 bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] font-bold text-sm px-6 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Box className="w-4 h-4" />
+                Jugar en 3D
+              </button>
+              <button
+                type="button"
+                onClick={onNewGame2D}
+                className="flex items-center gap-2 bg-[#0f2938]/90 hover:bg-[#174057] text-[#48c6ff] border border-[#48c6ff]/50 font-bold text-sm px-6 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Jugar en 2D
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -78,14 +106,6 @@ export function TitleScreen({
           >
             <Film className="w-4 h-4" />
             Modo Historia
-          </button>
-          <button
-            type="button"
-            onClick={onPlay3D}
-            className="flex items-center gap-2 bg-[#0f2938]/85 hover:bg-[#174057] text-[#48c6ff] border border-[#48c6ff]/45 font-bold text-sm px-5 py-3 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Box className="w-4 h-4" />
-            Probar en 3D
           </button>
           <PWAInstallButton variant="hero" />
         </div>

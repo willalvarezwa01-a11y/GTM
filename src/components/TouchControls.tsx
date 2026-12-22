@@ -25,19 +25,15 @@ export function TouchControls({
   onAction,
 }: TouchControlsProps) {
   const leftBaseRef = useRef<HTMLDivElement | null>(null);
-  const rightBaseRef = useRef<HTMLDivElement | null>(null);
   const leftPtrRef = useRef<number | null>(null);
-  const rightPtrRef = useRef<number | null>(null);
   const bPtrRef = useRef<number | null>(null);
   const aPtrRef = useRef<number | null>(null);
 
   const [leftKnob, setLeftKnob] = useState({ x: 0, y: 0 });
-  const [rightKnob, setRightKnob] = useState({ x: 0, y: 0 });
   const [bPressed, setBPressed] = useState(false);
   const [aPressed, setAPressed] = useState(false);
 
   const moveRef = useRef({ x: 0, y: 0 });
-  const aimRef = useRef({ x: 0, y: 0 });
   const fireRef = useRef(false);
   const brakeRef = useRef(false);
   const sprintRef = useRef(false);
@@ -52,21 +48,18 @@ export function TouchControls({
       { ...moveRef.current },
       fireRef.current,
       brakeRef.current,
-      { ...aimRef.current },
+      { x: 0, y: 0 },
       sprintRef.current
     );
 
   useEffect(() => {
     leftPtrRef.current = null;
-    rightPtrRef.current = null;
     bPtrRef.current = null;
     aPtrRef.current = null;
     setLeftKnob({ x: 0, y: 0 });
-    setRightKnob({ x: 0, y: 0 });
     setBPressed(false);
     setAPressed(false);
     moveRef.current = { x: 0, y: 0 };
-    aimRef.current = { x: 0, y: 0 };
     fireRef.current = false;
     brakeRef.current = false;
     sprintRef.current = false;
@@ -104,16 +97,9 @@ export function TouchControls({
     emit();
   };
 
-  const resetRightStick = () => {
-    rightPtrRef.current = null;
-    setRightKnob({ x: 0, y: 0 });
-    aimRef.current = { x: 0, y: 0 };
-    emit();
-  };
-
   return (
     <div
-      className={`fixed inset-x-0 bottom-20 sm:bottom-24 z-20 flex items-end justify-between px-3 sm:px-5 pointer-events-none select-none touch-none ${
+      className={`fixed inset-x-0 bottom-3 sm:bottom-5 z-20 flex items-end justify-between px-3 sm:px-5 pointer-events-none select-none touch-none ${
         swapSides ? 'flex-row-reverse' : 'flex-row'
       }`}
     >
@@ -154,46 +140,13 @@ export function TouchControls({
         </div>
       </div>
 
-      {/* Right Side: Right Joystick (R) + Xbox Diamond X Y B A */}
+      {/* Right Side: Xbox Diamond X Y B A */}
       <div
         style={ctrlStyle}
         className={`flex items-end gap-2 sm:gap-3.5 pointer-events-auto touch-none ${
           swapSides ? 'flex-row-reverse origin-bottom-left' : 'flex-row origin-bottom-right'
         }`}
       >
-        {/* Right Joystick (R) - 360° Aiming */}
-        <div
-          ref={rightBaseRef}
-          aria-label="Joystick derecho R"
-          className="relative w-[74px] h-[74px] sm:w-24 sm:h-24 rounded-full bg-[#0b1014]/65 border-2 border-white/25 touch-none shadow-lg mb-1"
-          onPointerDown={(e) => {
-            if (rightPtrRef.current !== null) return;
-            rightPtrRef.current = e.pointerId;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            updateStick(rightBaseRef.current, e.clientX, e.clientY, setRightKnob, aimRef);
-          }}
-          onPointerMove={(e) => {
-            if (rightPtrRef.current !== e.pointerId) return;
-            updateStick(rightBaseRef.current, e.clientX, e.clientY, setRightKnob, aimRef);
-          }}
-          onPointerUp={(e) => {
-            if (rightPtrRef.current !== e.pointerId) return;
-            resetRightStick();
-          }}
-          onPointerCancel={(e) => {
-            if (rightPtrRef.current !== e.pointerId) return;
-            resetRightStick();
-          }}
-        >
-          <span className="absolute inset-x-2.5 top-1/2 -translate-y-1/2 h-px bg-white/10 pointer-events-none" />
-          <span className="absolute inset-y-2.5 left-1/2 -translate-x-1/2 w-px bg-white/10 pointer-events-none" />
-          <div
-            className="absolute left-1/2 top-1/2 w-8 h-8 sm:w-10 sm:h-10 -ml-4 -mt-4 sm:-ml-5 sm:-mt-5 rounded-full bg-[#1a222a]/95 border-2 border-[#48c6ff]/80 shadow-lg flex items-center justify-center pointer-events-none"
-            style={{ transform: `translate(${rightKnob.x}px, ${rightKnob.y}px)` }}
-          >
-            <span className="text-[10px] font-black text-[#48c6ff]">R</span>
-          </div>
-        </div>
 
         {/* Xbox Diamond Cluster: Y (top), X (left), B (right), A (bottom) */}
         <div className="relative w-[108px] h-[108px] sm:w-[126px] sm:h-[126px] shrink-0">

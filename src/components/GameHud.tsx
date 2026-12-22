@@ -47,6 +47,7 @@ interface GameHudProps {
   engine: GameEngine | null;
   layout: LayoutConfig;
   isFullscreen: boolean;
+  touchControlsVisible?: boolean;
   storySession?: StoryHudState | null;
   onToggleFullscreen: () => void;
   onOpenLayout: () => void;
@@ -64,6 +65,7 @@ export function GameHud({
   engine,
   layout,
   isFullscreen,
+  touchControlsVisible = false,
   storySession,
   onToggleFullscreen,
   onOpenLayout,
@@ -202,13 +204,13 @@ export function GameHud({
         </div>
 
         {/* Top-right: Quick utility controls */}
-        <div className="flex items-center gap-1.5 pointer-events-auto">
+        <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 max-w-[54vw] sm:max-w-none pointer-events-auto">
           {storySession && (
             <button
               type="button"
               onClick={storySession.onExitStory}
               title="Salir de Modo Historia"
-              className="hud-surface hover:bg-[#3e1d22] rounded-md px-2.5 py-2 text-[#fca5a5] border border-[#ff595e]/45 transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-bold"
+              className="hud-surface hover:bg-[#3e1d22] rounded-md px-2 sm:px-2.5 py-1.5 sm:py-2 text-[#fca5a5] border border-[#ff595e]/45 transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-bold"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Salir Historia</span>
@@ -217,8 +219,8 @@ export function GameHud({
           <button
             type="button"
             onClick={() => onAction('toggle3d')}
-            title="Probar Ciudad Madera en 3D"
-            className="hud-surface hover:bg-[#f5b841] hover:text-[#0b1014] rounded-md px-2.5 py-2 text-[#f5b841] transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-bold"
+            title="Cambiar a modo 3D (sincronizado)"
+            className="hud-surface hover:bg-[#f5b841] hover:text-[#0b1014] rounded-md px-2 sm:px-2.5 py-1.5 sm:py-2 text-[#f5b841] transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-bold"
           >
             <Box className="w-4 h-4" />
             <span className="hidden sm:inline">3D</span>
@@ -227,7 +229,7 @@ export function GameHud({
             type="button"
             onClick={() => onAction('walkie')}
             title="Walkie-Talkie · Refuerzos y Arrestos (K)"
-            className={`hud-surface hover:bg-white/15 rounded-md p-2 transition-colors cursor-pointer ${
+            className={`hud-surface hover:bg-white/15 rounded-md p-1.5 sm:p-2 transition-colors cursor-pointer ${
               hud.onDuty ? 'text-[#48c6ff]' : 'text-[#eef2f5]'
             }`}
           >
@@ -237,7 +239,7 @@ export function GameHud({
             type="button"
             onClick={() => onAction('map')}
             title="Mapa (M)"
-            className="hud-surface hover:bg-white/15 rounded-md p-2 text-[#eef2f5] transition-colors cursor-pointer"
+            className="hud-surface hover:bg-white/15 rounded-md p-1.5 sm:p-2 text-[#eef2f5] transition-colors cursor-pointer"
           >
             <MapIcon className="w-4 h-4" />
           </button>
@@ -245,7 +247,7 @@ export function GameHud({
             type="button"
             onClick={() => onAction('phone')}
             title="Celular (P)"
-            className="relative hud-surface hover:bg-white/15 rounded-md p-2 text-[#eef2f5] transition-colors cursor-pointer"
+            className="relative hud-surface hover:bg-white/15 rounded-md p-1.5 sm:p-2 text-[#eef2f5] transition-colors cursor-pointer"
           >
             <Smartphone className="w-4 h-4" />
             {hud.unreadSocial > 0 && (
@@ -258,7 +260,7 @@ export function GameHud({
             type="button"
             onClick={() => onAction('inv')}
             title="Mochila (I)"
-            className="hud-surface hover:bg-white/15 rounded-md p-2 text-[#eef2f5] transition-colors cursor-pointer"
+            className="hud-surface hover:bg-white/15 rounded-md p-1.5 sm:p-2 text-[#eef2f5] transition-colors cursor-pointer"
           >
             <Backpack className="w-4 h-4" />
           </button>
@@ -266,7 +268,7 @@ export function GameHud({
             type="button"
             onClick={() => onAction('radio')}
             title={`Radio: ${hud.radioName} (N)`}
-            className={`hud-surface hover:bg-white/15 rounded-md p-2 transition-colors cursor-pointer ${
+            className={`hud-surface hover:bg-white/15 rounded-md p-1.5 sm:p-2 transition-colors cursor-pointer ${
               hud.radioPlaying ? 'text-[#f5b841]' : 'text-[#eef2f5]'
             }`}
           >
@@ -276,7 +278,7 @@ export function GameHud({
             type="button"
             onClick={onOpenLayout}
             title="Personalizar Layout y controles"
-            className="hud-surface hover:bg-white/15 rounded-md p-2 text-[#eef2f5] transition-colors cursor-pointer"
+            className="hud-surface hover:bg-white/15 rounded-md p-1.5 sm:p-2 text-[#eef2f5] transition-colors cursor-pointer"
           >
             <SlidersHorizontal className="w-4 h-4" />
           </button>
@@ -284,7 +286,7 @@ export function GameHud({
             type="button"
             onClick={onToggleFullscreen}
             title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
-            className="hud-surface hover:bg-white/15 rounded-md p-2 text-[#eef2f5] transition-colors cursor-pointer"
+            className="hud-surface hover:bg-white/15 rounded-md p-1.5 sm:p-2 text-[#eef2f5] transition-colors cursor-pointer"
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
@@ -292,7 +294,7 @@ export function GameHud({
             type="button"
             onClick={() => onAction('settings')}
             title="Ajustes (Esc)"
-            className="hud-surface hover:bg-white/15 rounded-md p-2 text-[#eef2f5] transition-colors cursor-pointer"
+            className="hud-surface hover:bg-white/15 rounded-md p-1.5 sm:p-2 text-[#eef2f5] transition-colors cursor-pointer"
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -300,7 +302,11 @@ export function GameHud({
       </div>
 
       {/* BOTTOM ROW */}
-      <div className="flex items-end justify-between gap-4">
+      <div
+        className={`flex items-end justify-between gap-4 ${
+          touchControlsVisible ? 'pb-[118px] sm:pb-[132px]' : ''
+        }`}
+      >
         {/* Bottom-left: Minimap Radar + Vitals */}
         <div className="flex flex-col gap-2 pointer-events-auto">
           <button
@@ -343,8 +349,9 @@ export function GameHud({
                 style={{ width: `${Math.max(0, Math.min(100, hud.stamina))}%` }}
               />
             </div>
-            {(hud.bleeding || hud.inCover || hud.crouching) && (
-              <div className="flex items-center gap-2 text-[10px] font-semibold">
+            {(hud.swimming || hud.bleeding || hud.inCover || hud.crouching) && (
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold">
+                {hud.swimming && <span className="text-[#38bdf8]">Nadando</span>}
                 {hud.bleeding && <span className="text-[#ff595e]">Sangrado</span>}
                 {hud.inCover && <span className="text-[#48c6ff]">Cobertura</span>}
                 {!hud.inCover && hud.crouching && <span className="text-[#eef2f5]/75">Agachado</span>}
@@ -533,6 +540,16 @@ export function GameHud({
                   F
                 </button>
               </div>
+              {hud.radioPlaying && (
+                <button
+                  type="button"
+                  onClick={() => onAction(hud.radioName.startsWith('Tu Radio') ? 'nextSong' : 'radio')}
+                  title="Toca para cambiar canción o estación"
+                  className="mt-1.5 w-full text-left text-[10px] text-[#f5b841]/95 hover:text-white truncate border-t border-white/10 pt-1 cursor-pointer"
+                >
+                  ♪ {hud.radioName}
+                </button>
+              )}
             </div>
           ) : (
             <div className="hud-surface rounded-md px-3.5 py-2.5 min-w-[160px]">
@@ -578,9 +595,14 @@ export function GameHud({
                 </div>
               )}
               {hud.radioPlaying && (
-                <div className="mt-1 text-[10px] text-[#f5b841]/90 truncate border-t border-white/10 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onAction(hud.radioName.startsWith('Tu Radio') ? 'nextSong' : 'radio')}
+                  title="Toca para cambiar canción o estación"
+                  className="mt-1 w-full text-left text-[10px] text-[#f5b841]/95 hover:text-white truncate border-t border-white/10 pt-1 cursor-pointer"
+                >
                   ♪ {hud.radioName}
-                </div>
+                </button>
               )}
             </div>
           )}

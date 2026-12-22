@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  CloudRain,
   Compass,
   Crosshair,
   DoorOpen,
@@ -15,17 +16,20 @@ import {
   Heart,
   Layers,
   LogOut,
+  Map as MapIcon,
   MapPin,
   Maximize2,
   Minimize2,
   Minus,
   Moon,
+  Mountain,
   Plus,
-  Radio,
+  Radio as RadioIcon,
   RotateCw,
   Shield,
   Siren,
   SlidersHorizontal,
+  Smartphone,
   Star,
   Sun,
   Sunrise,
@@ -36,11 +40,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { GameAudio } from '../game/audio';
 import {
   STORY_PROTAGONISTS,
   StoryChapter,
   StoryProtagonistId,
 } from '../game/story';
+import { WeatherKind } from '../game/types';
 import {
   CameraPreset3D,
   CiudadMadera3D,
@@ -63,6 +69,7 @@ export interface Engine3DInitData {
   ph: string;
   skin: string;
   dayTimeMin: number;
+  weather?: WeatherKind;
   role?: 'civil' | 'pol' | 'mil';
   onDuty?: boolean;
   weaponId?: number;
@@ -98,19 +105,29 @@ export interface Sync3DResult {
     wanted?: number;
     arrests?: number;
     weaponId?: number;
+    ownedWeapons?: number[];
     mags?: Record<number, number>;
     grenades?: number;
+    weather?: WeatherKind;
+    role?: 'civil' | 'pol' | 'mil';
+    onDuty?: boolean;
   };
 }
 
 interface Game3DViewProps {
   world: WorldData;
   initData: Engine3DInitData;
+  audio?: GameAudio;
   layout: LayoutConfig;
   isTouchDevice: boolean;
   isFullscreen: boolean;
+  unreadSocial?: number;
+  waypoint?: { x: number; y: number } | null;
   onToggleFullscreen: () => void;
   onOpenLayout: () => void;
+  onOpenPhone?: (sync: Sync3DResult) => void;
+  onOpenMap?: (sync: Sync3DResult) => void;
+  onClearWaypoint?: () => void;
   onExitTo2D: (sync: Sync3DResult) => void;
   onExitStory?: () => void;
 }
@@ -130,38 +147,52 @@ const CAMERA_OPTIONS: { id: CameraPreset3D; label: string }[] = [
   { id: 'free', label: 'Libre' },
 ];
 
+const WEATHER_OPTIONS: { id: WeatherKind; label: string; Icon: typeof Sun }[] = [
+  { id: 'despejado', label: 'Despejado', Icon: Sun },
+  { id: 'lluvia', label: 'Lluvia', Icon: CloudRain },
+  { id: 'sierra', label: 'Sierra / Niebla', Icon: Mountain },
+];
+
 export function Game3DView({
   world,
   initData,
+  audio,
   layout,
   isTouchDevice,
   isFullscreen,
+  unreadSocial = 0,
+  waypoint = null,
   onToggleFullscreen,
   onOpenLayout,
+  onOpenPhone,
+  onOpenMap,
+  onClearWaypoint,
   onExitTo2D,
   onExitStory,
 }: Game3DViewProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const radarRef = useRef<HTMLCanvasElement | null>(null);
   const simRef = useRef<CiudadMadera3D | null>(null);
   const initRef = useRef(initData);
   const worldRef = useRef(world);
+  const onOpenPhoneRef = useRef(onOpenPhone);
+  const onOpenMapRef = useRef(onOpenMap);
+  const onClearWaypointRef = useRef(onClearWaypoint);
+  onOpenPhoneRef.current = onOpenPhone;
+  onOpenMapRef.current = onOpenMap;
+  onClearWaypointRef.current = onClearWaypoint;
 
-  // Mobile Xbox Twin-Stick (L + R) & X/Y/B/A pointer state
+  // Mobile Xbox Left Stick (L) & X/Y/B/A pointer state
   const stickRef = useRef<HTMLDivElement | null>(null);
-  const rightStickRef = useRef<HTMLDivElement | null>(null);
   const stickPtrRef = useRef<number | null>(null);
-  const rightStickPtrRef = useRef<number | null>(null);
   const bPtrRef = useRef<number | null>(null);
   const aPtrRef = useRef<number | null>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const [rightKnob, setRightKnob] = useState({ x: 0, y: 0 });
   const [bPressed, setBPressed] = useState(false);
   const [aPressed, setAPressed] = useState(false);
 
   const lookPtrRef = useRef<number | null>(null);
   const lookLastRef = useRef({ x: 0, y: 0 });
-  const lookMovedRef = useRef(0);
-  const lookStartTsRef = useRef(0);
 
   const [hud, setHud] = useState<Hud3DSnapshot>({
     zone: 'Ciudad Madera',
@@ -216,11 +247,54 @@ export function Game3DView({
     storyActive: Boolean(initData.story),
     storyProtagonistId: initData.story?.protagonistId ?? null,
     storyAvailableSwitchIds: initData.story?.chapter.availableSwitchIds ?? [],
+    weather: initData.weather ?? 'despejado',
+    swimming: false,
+    waypoint: null,
   });
   const [dockOpen, setDockOpen] = useState(false);
+  const [radioState, setRadioState] = useState(() => ({
+    name: audio?.getStationName() ?? 'Apagada',
+    playing: audio?.isPlaying() ?? false,
+    isCustom: audio?.isCustomStation() ?? false,
+  }));
+
+  const refreshRadioState = () => {
+    if (!audio) return;
+    setRadioState({
+      name: audio.getStationName(),
+      playing: audio.isPlaying(),
+      isCustom: audio.isCustomStation(),
+    });
+  };
+
+  const handleCycleRadio = () => {
+    if (!audio) return;
+    audio.cycleStation();
+    refreshRadioState();
+  };
+
+  const handleNextSong = () => {
+    if (!audio) return;
+    if (audio.isCustomStation() && audio.getCustomSongs().length > 0) {
+      audio.nextCustomSong();
+      refreshRadioState();
+    } else {
+      handleCycleRadio();
+    }
+  };
 
   const showTouch =
     layout.touchMode === 'always' || (layout.touchMode === 'auto' && isTouchDevice);
+
+  const buildSyncResult = (): Sync3DResult =>
+    simRef.current
+      ? simRef.current.getPlayerSyncData()
+      : {
+          wx: initRef.current.playerX,
+          wy: initRef.current.playerY,
+          ang: initRef.current.playerAng,
+          dayTimeMin: initRef.current.dayTimeMin,
+        };
 
   useEffect(() => {
     const container = mountRef.current;
@@ -228,6 +302,11 @@ export function Game3DView({
 
     const sim = new CiudadMadera3D(container, worldRef.current, initRef.current, (snapshot) => {
       setHud(snapshot);
+    });
+    sim.setOverlayCallbacks({
+      onOpenPhone: () => onOpenPhoneRef.current?.(sim.getPlayerSyncData()),
+      onOpenMap: () => onOpenMapRef.current?.(sim.getPlayerSyncData()),
+      onWaypointCleared: () => onClearWaypointRef.current?.(),
     });
     simRef.current = sim;
 
@@ -238,26 +317,64 @@ export function Game3DView({
   }, []);
 
   useEffect(() => {
+    let raf = 0;
+    const draw = () => {
+      const c = radarRef.current;
+      const sim = simRef.current;
+      if (c && sim) {
+        const ctx = c.getContext('2d');
+        if (ctx) sim.drawRadar(ctx, c.width, c.height);
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  useEffect(() => {
+    if (!simRef.current) return;
+    if (waypoint) {
+      simRef.current.setWaypoint(waypoint.x, waypoint.y, 'GPS');
+    } else {
+      simRef.current.clearWaypoint();
+    }
+  }, [waypoint?.x, waypoint?.y]);
+
+  useEffect(() => {
+    if (!audio) return;
+    let last = performance.now();
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      audio.updateRadio(dt);
+      const nextName = audio.getStationName();
+      const nextPlaying = audio.isPlaying();
+      const nextCustom = audio.isCustomStation();
+      setRadioState((prev) =>
+        prev.name === nextName && prev.playing === nextPlaying && prev.isCustom === nextCustom
+          ? prev
+          : { name: nextName, playing: nextPlaying, isCustom: nextCustom }
+      );
+    }, 60);
+    return () => window.clearInterval(timer);
+  }, [audio]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'KeyU' || (e.code === 'Tab' && !e.shiftKey)) {
         e.preventDefault();
         setDockOpen((prev) => !prev);
+      } else if (e.code === 'KeyN') {
+        handleCycleRadio();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [audio]);
 
   const handleExit = () => {
-    const sync = simRef.current
-      ? simRef.current.getPlayerSyncData()
-      : {
-          wx: initRef.current.playerX,
-          wy: initRef.current.playerY,
-          ang: initRef.current.playerAng,
-          dayTimeMin: initRef.current.dayTimeMin,
-        };
-    onExitTo2D(sync);
+    onExitTo2D(buildSyncResult());
   };
 
   const updateStick = (clientX: number, clientY: number) => {
@@ -285,39 +402,12 @@ export function Game3DView({
     simRef.current?.setTouchMove(0, 0);
   };
 
-  const updateRightStick = (clientX: number, clientY: number) => {
-    const el = rightStickRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const cx = r.left + r.width / 2;
-    const cy = r.top + r.height / 2;
-    const maxR = r.width * 0.36;
-    let dx = clientX - cx;
-    let dy = clientY - cy;
-    const dist = Math.hypot(dx, dy);
-    if (dist > maxR) {
-      dx = (dx / dist) * maxR;
-      dy = (dy / dist) * maxR;
-    }
-    setRightKnob({ x: dx, y: dy });
-    simRef.current?.setTouchLook(dx / maxR, dy / maxR);
-  };
-
-  const releaseRightStick = (pointerId?: number) => {
-    if (pointerId !== undefined && rightStickPtrRef.current !== pointerId) return;
-    rightStickPtrRef.current = null;
-    setRightKnob({ x: 0, y: 0 });
-    simRef.current?.setTouchLook(0, 0);
-  };
-
   useEffect(() => {
     // Reset driving/foot pointer inputs cleanly whenever entering/exiting a vehicle
     stickPtrRef.current = null;
-    rightStickPtrRef.current = null;
     bPtrRef.current = null;
     aPtrRef.current = null;
     setKnob({ x: 0, y: 0 });
-    setRightKnob({ x: 0, y: 0 });
     setBPressed(false);
     setAPressed(false);
     simRef.current?.setTouchMove(0, 0);
@@ -333,42 +423,41 @@ export function Game3DView({
     opacity: layout.controlOpacity,
   };
 
+  const radarClass =
+    layout.radarSize === 'sm'
+      ? 'w-[106px] h-[78px]'
+      : layout.radarSize === 'lg'
+        ? 'w-[156px] h-[114px] sm:w-[188px] sm:h-[138px]'
+        : 'w-[126px] h-[92px] sm:w-[152px] sm:h-[112px]';
+
   return (
     <div className="fixed inset-0 z-40 overflow-hidden bg-[#0b1014] select-none touch-none overscroll-none">
       {/* Dedicated WebGL container (no CSS blur/filter layers over canvas) */}
       <div ref={mountRef} className="w-full h-full touch-none" aria-label="Ciudad Madera en 3D" />
 
-      {/* Mobile touch-drag camera look pad (right open half, or left if swapped) */}
-      {showTouch && (
+      {/* Mobile full-screen touch-drag camera look pad (under HUD & buttons at z-10) */}
+      {showTouch && !dockOpen && !hud.hqMenuOpen && (
         <div
-          className={`fixed top-20 bottom-44 z-10 touch-none ${
-            layout.swapSides ? 'left-0 right-1/2' : 'left-1/2 right-0'
-          }`}
+          className="fixed inset-0 z-10 touch-none"
           onPointerDown={(e) => {
             if (lookPtrRef.current !== null) return;
             lookPtrRef.current = e.pointerId;
             e.currentTarget.setPointerCapture(e.pointerId);
             lookLastRef.current = { x: e.clientX, y: e.clientY };
-            lookMovedRef.current = 0;
-            lookStartTsRef.current = performance.now();
           }}
           onPointerMove={(e) => {
             if (lookPtrRef.current !== e.pointerId) return;
             const dx = e.clientX - lookLastRef.current.x;
             const dy = e.clientY - lookLastRef.current.y;
-            lookMovedRef.current += Math.hypot(dx, dy);
             lookLastRef.current = { x: e.clientX, y: e.clientY };
             simRef.current?.orbitCamera(dx, dy);
           }}
           onPointerUp={(e) => {
             if (lookPtrRef.current !== e.pointerId) return;
-            if (lookMovedRef.current < 10 && performance.now() - lookStartTsRef.current < 260) {
-              simRef.current?.shoot();
-            }
             lookPtrRef.current = null;
           }}
-          onPointerCancel={() => {
-            lookPtrRef.current = null;
+          onPointerCancel={(e) => {
+            if (lookPtrRef.current === e.pointerId) lookPtrRef.current = null;
           }}
         />
       )}
@@ -431,60 +520,105 @@ export function Game3DView({
 
       {/* Top row HUD */}
       <div className="fixed top-2.5 left-2.5 right-2.5 z-30 flex items-start justify-between gap-2 pointer-events-none">
-        {/* Top-left: Location + Vitals + Money + Wanted */}
-        <div className="bg-[#0b1014]/90 border border-white/15 rounded-md px-3 py-2 w-[180px] sm:w-[240px] pointer-events-auto">
-          <div className="flex items-center gap-1.5">
-            <MapPin className="w-3.5 h-3.5 text-[#f5b841] shrink-0" />
-            <span className="text-[11px] sm:text-xs font-bold text-[#eef2f5] truncate">{hud.zone}</span>
-            <span className="ml-auto text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f5b841]/20 text-[#f5b841] shrink-0">
-              3D
-            </span>
-          </div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] sm:text-[11px] text-[#eef2f5]/72 font-mono tabular-nums">
-            <span className="truncate font-sans">{hud.street}</span>
-            <span aria-hidden="true">·</span>
-            <Compass className="w-3 h-3 text-[#48c6ff] shrink-0" />
-            <span>{hud.headingDeg}°</span>
-          </div>
-
-          <div className="mt-1.5 flex flex-col gap-1 border-t border-white/10 pt-1.5">
+        {/* Top-left: Location + Vitals + Money + Wanted + Live 3D Minimap Radar */}
+        <div className="flex flex-col items-start gap-1.5 pointer-events-none">
+          <div className="bg-[#0b1014]/90 border border-white/15 rounded-md px-3 py-2 w-[180px] sm:w-[240px] pointer-events-auto">
             <div className="flex items-center gap-1.5">
-              <Heart className="w-3 h-3 text-[#38d36e] shrink-0" />
-              <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
-                <div
-                  className={`h-full ${hud.hp < 35 ? 'bg-[#ff595e]' : 'bg-[#38d36e]'}`}
-                  style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
-                />
-              </div>
-              <span className="text-[10px] font-mono tabular-nums text-[#eef2f5]/85 w-6 text-right">{hud.hp}</span>
+              <MapPin className="w-3.5 h-3.5 text-[#f5b841] shrink-0" />
+              <span className="text-[11px] sm:text-xs font-bold text-[#eef2f5] truncate">{hud.zone}</span>
+              <span className="ml-auto text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f5b841]/20 text-[#f5b841] shrink-0">
+                3D
+              </span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <Shield className="w-3 h-3 text-[#48c6ff] shrink-0" />
-              <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#48c6ff]"
-                  style={{ width: `${Math.max(0, Math.min(100, hud.vest))}%` }}
-                />
-              </div>
-              <span className="text-[10px] font-mono tabular-nums text-[#eef2f5]/85 w-6 text-right">{hud.vest}</span>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] sm:text-[11px] text-[#eef2f5]/72 font-mono tabular-nums">
+              <span className="truncate font-sans">{hud.street}</span>
+              <span aria-hidden="true">·</span>
+              <Compass className="w-3 h-3 text-[#48c6ff] shrink-0" />
+              <span>{hud.headingDeg}°</span>
             </div>
-          </div>
 
-          <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1">
-            <span className="font-mono tabular-nums font-bold text-xs sm:text-sm text-[#38d36e]">
-              ${hud.money.toLocaleString('es-MX')}
-            </span>
-            <span className="text-[10px] font-mono text-[#48c6ff] hidden sm:inline">
-              Arrestos: {hud.arrests}
-            </span>
-            {hud.wanted > 0 && (
-              <div className="flex items-center gap-0.5">
-                {Array.from({ length: Math.min(5, hud.wanted) }).map((_, i) => (
-                  <Star key={i} className="w-3 h-3 text-[#f5b841] fill-[#f5b841]" />
-                ))}
+            <div className="mt-1.5 flex flex-col gap-1 border-t border-white/10 pt-1.5">
+              <div className="flex items-center gap-1.5">
+                <Heart className="w-3 h-3 text-[#38d36e] shrink-0" />
+                <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full ${hud.hp < 35 ? 'bg-[#ff595e]' : 'bg-[#38d36e]'}`}
+                    style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
+                  />
+                </div>
+                <span className="text-[10px] font-mono tabular-nums text-[#eef2f5]/85 w-6 text-right">{hud.hp}</span>
               </div>
+              <div className="flex items-center gap-1.5">
+                <Shield className="w-3 h-3 text-[#48c6ff] shrink-0" />
+                <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#48c6ff]"
+                    style={{ width: `${Math.max(0, Math.min(100, hud.vest))}%` }}
+                  />
+                </div>
+                <span className="text-[10px] font-mono tabular-nums text-[#eef2f5]/85 w-6 text-right">{hud.vest}</span>
+              </div>
+            </div>
+
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1">
+              <span className="font-mono tabular-nums font-bold text-xs sm:text-sm text-[#38d36e]">
+                ${hud.money.toLocaleString('es-MX')}
+              </span>
+              {hud.swimming ? (
+                <span className="text-[10px] font-bold text-[#38bdf8]">Nadando</span>
+              ) : hud.waypoint ? (
+                <span className="text-[10px] font-mono text-[#48c6ff]">
+                  GPS {hud.waypoint.distM}m
+                </span>
+              ) : (
+                <span className="text-[10px] font-mono text-[#48c6ff] hidden sm:inline">
+                  Arrestos: {hud.arrests}
+                </span>
+              )}
+              {hud.wanted > 0 && (
+                <div className="flex items-center gap-0.5">
+                  {Array.from({ length: Math.min(5, hud.wanted) }).map((_, i) => (
+                    <Star key={i} className="w-3 h-3 text-[#f5b841] fill-[#f5b841]" />
+                  ))}
+                </div>
+              )}
+            </div>
+            {radioState.playing && (
+              <button
+                type="button"
+                onClick={handleNextSong}
+                title="Cambiar canción o estación"
+                className="mt-1 w-full text-left text-[10px] text-[#f5b841] hover:text-white truncate border-t border-white/10 pt-1 cursor-pointer"
+              >
+                ♪ {radioState.name}
+              </button>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => onOpenMap?.(buildSyncResult())}
+            title="Abrir mapa completo (M)"
+            className="pointer-events-auto relative overflow-hidden rounded-md border border-white/20 bg-[#0b1014]/90 shadow-lg hover:border-[#f5b841]/75 transition-colors cursor-pointer"
+          >
+            <canvas
+              ref={radarRef}
+              width={196}
+              height={144}
+              className={`block ${radarClass} pixel-canvas`}
+            />
+            <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-[#0b1014]/80 text-[8px] font-mono font-bold text-[#eef2f5]/85">
+              N · M
+            </span>
+            <div className="absolute bottom-1 left-1.5 right-1.5 flex items-center justify-between text-[9px] font-mono text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+              <span className="truncate">{hud.zone.split('·')[0].trim()}</span>
+              {hud.waypoint ? (
+                <span className="text-[#48c6ff] shrink-0">{hud.waypoint.distM}m</span>
+              ) : hud.activeMission ? (
+                <span className="text-[#f5b841] shrink-0">{hud.activeMission.distM}m</span>
+              ) : null}
+            </div>
+          </button>
         </div>
 
         {/* Top-center: Toast notifications, active mission/story, house interior status & EMS */}
@@ -606,8 +740,33 @@ export function Game3DView({
           </div>
         </div>
 
-        {/* Top-right: Tactical Reinforcements + Layout + Fullscreen + Return to 2D */}
-        <div className="flex flex-wrap items-center justify-end gap-1.5 pointer-events-auto max-w-[56vw]">
+        {/* Top-right: Map + Phone + Tactical Reinforcements + Camera + Layout + Return to 2D */}
+        <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 pointer-events-auto max-w-[58vw] sm:max-w-none">
+          {onOpenMap && (
+            <button
+              type="button"
+              onClick={() => onOpenMap(buildSyncResult())}
+              title="Mapa de Ciudad Madera (M)"
+              className="bg-[#0b1014]/92 hover:bg-[#1b2731] border border-white/15 text-[#eef2f5] p-2 rounded-md cursor-pointer"
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onOpenPhone && (
+            <button
+              type="button"
+              onClick={() => onOpenPhone(buildSyncResult())}
+              title="Celular · MaderaNet (P)"
+              className="relative bg-[#0b1014]/92 hover:bg-[#1b2731] border border-white/15 text-[#eef2f5] p-2 rounded-md cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              {unreadSocial > 0 && (
+                <span className="absolute -top-1 -right-1 bg-[#ff595e] text-white font-mono text-[9px] font-bold w-3.5 h-3.5 rounded-full flex items-center justify-center">
+                  {Math.min(9, unreadSocial)}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => simRef.current?.callBackup('pol')}
@@ -622,12 +781,12 @@ export function Game3DView({
           <button
             type="button"
             onClick={() => simRef.current?.callBackup('mil')}
-            title="Refuerzos militares (M)"
+            title="Refuerzos militares (B)"
             className="flex items-center gap-1 bg-[#24331d]/92 hover:bg-[#314628] border border-[#70b35e]/40 text-[#86efac] font-bold text-[11px] px-2 py-2 rounded-md cursor-pointer whitespace-nowrap"
           >
             <Shield className="w-3.5 h-3.5" />
             <span className="hidden lg:inline">
-              {hud.backupCooldown > 0 ? `Mil (${hud.backupCooldown}s)` : 'Militar (M)'}
+              {hud.backupCooldown > 0 ? `Mil (${hud.backupCooldown}s)` : 'Militar (B)'}
             </span>
           </button>
           <button
@@ -678,6 +837,34 @@ export function Game3DView({
               <Minus className="w-3.5 h-3.5" />
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => simRef.current?.cycleWeather()}
+            title={`Clima: ${hud.weather} (cambiar)`}
+            className={`p-2 rounded-md border cursor-pointer ${
+              hud.weather === 'lluvia'
+                ? 'bg-[#17364f] border-[#48c6ff]/60 text-[#7dd3fc]'
+                : hud.weather === 'sierra'
+                  ? 'bg-[#1c2b27] border-[#6ee7b7]/50 text-[#6ee7b7]'
+                  : 'bg-[#0b1014]/92 hover:bg-[#1b2731] border-white/15 text-[#eef2f5]'
+            }`}
+          >
+            <CloudRain className="w-3.5 h-3.5" />
+          </button>
+          {audio && (
+            <button
+              type="button"
+              onClick={handleCycleRadio}
+              title={`Radio: ${radioState.name} (N)`}
+              className={`p-2 rounded-md border cursor-pointer ${
+                radioState.playing
+                  ? 'bg-[#f5b841] border-[#f5b841] text-[#0b1014]'
+                  : 'bg-[#0b1014]/92 hover:bg-[#1b2731] border-white/15 text-[#eef2f5]'
+              }`}
+            >
+              <RadioIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenLayout}
@@ -939,7 +1126,7 @@ export function Game3DView({
                 }`}
               >
                 <span className="flex items-center gap-2">
-                  <Radio className="w-4 h-4 text-[#f5b841]" />
+                  <RadioIcon className="w-4 h-4 text-[#f5b841]" />
                   {hud.hqMenuOpen === 'pol' ? 'Misión policial por radio' : 'Operación militar por radio'}
                 </span>
                 <span className="text-[10px] text-[#f5b841]">
@@ -989,7 +1176,7 @@ export function Game3DView({
         </div>
       )}
 
-      {/* XBOX TWIN-STICK (L + R) & X / Y / B / A MOBILE TOUCH CONTROLS */}
+      {/* XBOX LEFT STICK (L) & X / Y / B / A MOBILE TOUCH CONTROLS */}
       {showTouch && (
         <div
           className={`fixed inset-x-0 bottom-14 z-20 flex items-end justify-between px-3 sm:px-5 pointer-events-none select-none touch-none ${
@@ -1027,41 +1214,13 @@ export function Game3DView({
             </div>
           </div>
 
-          {/* Right Side: Right Analog Joystick (R) + Xbox Diamond X Y B A */}
+          {/* Right Side: Xbox Diamond X Y B A */}
           <div
             style={ctrlScaleStyle}
-            className={`flex items-end gap-2 sm:gap-3.5 pointer-events-auto touch-none ${
-              layout.swapSides ? 'flex-row-reverse origin-bottom-left' : 'flex-row origin-bottom-right'
+            className={`flex items-end pointer-events-auto touch-none ${
+              layout.swapSides ? 'origin-bottom-left' : 'origin-bottom-right'
             }`}
           >
-            {/* Right Analog Joystick (R) - Camera Orbit */}
-            <div
-              ref={rightStickRef}
-              aria-label="Joystick derecho R"
-              className="relative w-[74px] h-[74px] sm:w-24 sm:h-24 rounded-full bg-[#0b1014]/65 border-2 border-white/25 touch-none shadow-lg mb-1"
-              onPointerDown={(e) => {
-                if (rightStickPtrRef.current !== null) return;
-                rightStickPtrRef.current = e.pointerId;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                updateRightStick(e.clientX, e.clientY);
-              }}
-              onPointerMove={(e) => {
-                if (rightStickPtrRef.current !== e.pointerId) return;
-                updateRightStick(e.clientX, e.clientY);
-              }}
-              onPointerUp={(e) => releaseRightStick(e.pointerId)}
-              onPointerCancel={(e) => releaseRightStick(e.pointerId)}
-            >
-              <span className="absolute inset-x-2.5 top-1/2 -translate-y-1/2 h-px bg-white/10 pointer-events-none" />
-              <span className="absolute inset-y-2.5 left-1/2 -translate-x-1/2 w-px bg-white/10 pointer-events-none" />
-              <div
-                className="absolute left-1/2 top-1/2 w-8 h-8 sm:w-10 sm:h-10 -ml-4 -mt-4 sm:-ml-5 sm:-mt-5 rounded-full bg-[#1a222a]/95 border-2 border-[#48c6ff]/80 shadow-lg flex items-center justify-center pointer-events-none"
-                style={{ transform: `translate(${rightKnob.x}px, ${rightKnob.y}px)` }}
-              >
-                <span className="text-[10px] font-black text-[#48c6ff]">R</span>
-              </div>
-            </div>
-
             {/* Xbox Diamond Cluster: Y (top), X (left), B (right), A (bottom) */}
             <div className="relative w-[108px] h-[108px] sm:w-[126px] sm:h-[126px] shrink-0">
               {/* Y - Top (Yellow): Enter / Exit vehicle */}
@@ -1209,6 +1368,32 @@ export function Game3DView({
             </div>
 
             <div>
+              <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-[#eef2f5]/60 mb-1.5">
+                Clima de la sierra
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {WEATHER_OPTIONS.map(({ id, label, Icon }) => {
+                  const active = hud.weather === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => simRef.current?.setWeather(id)}
+                      className={`flex items-center justify-center gap-1 rounded px-2 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#48c6ff] text-[#0b1014]'
+                          : 'bg-[#172128] text-[#eef2f5]/85 hover:bg-[#22303a]'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
               <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.16em] text-[#eef2f5]/60 mb-1.5">
                 <Camera className="w-3 h-3" />
                 Cámara (V)
@@ -1259,7 +1444,8 @@ export function Game3DView({
               <span><strong className="text-[#eef2f5] font-mono">Rueda / +-</strong> Zoom</span>
               <span><strong className="text-[#eef2f5] font-mono">WASD</strong> Mover / Volar</span>
               <span><strong className="text-[#eef2f5] font-mono">E</strong> Entrar / Robar / Arrestar</span>
-              <span><strong className="text-[#eef2f5] font-mono">K/M</strong> Refuerzos</span>
+              <span><strong className="text-[#eef2f5] font-mono">M</strong> Mapa · <strong className="text-[#eef2f5] font-mono">P</strong> Celular</span>
+              <span><strong className="text-[#eef2f5] font-mono">K/B</strong> Refuerzos</span>
               <span><strong className="text-[#eef2f5] font-mono">F</strong> Auto</span>
             </div>
           </div>

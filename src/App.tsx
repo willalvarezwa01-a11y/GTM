@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { FullMapModal } from './components/FullMapModal';
-import { Engine3DInitData, Game3DView } from './components/Game3DView';
+import { Engine3DInitData, Game3DView, Sync3DResult } from './components/Game3DView';
 import { GameHud, StoryHudState } from './components/GameHud';
 import { GamePanelModal } from './components/GamePanelModal';
 import {
@@ -107,6 +107,23 @@ export default function App() {
   const closePanel = () => {
     engineRef.current?.closePanel();
   };
+
+  useEffect(() => {
+    if (viewMode !== '3d') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape') return;
+      if (layoutOpen) {
+        setLayoutOpen(false);
+      } else if (fullMapOpen) {
+        setFullMapOpen(false);
+        engineRef.current?.setPanelOpen(false);
+      } else if (panel) {
+        engineRef.current?.closePanel();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [viewMode, layoutOpen, fullMapOpen, panel]);
 
   const handleStoryChapterComplete = useCallback((ch: StoryChapter) => {
     setStorySave((prev) => {
@@ -231,22 +248,7 @@ export default function App() {
     setViewMode('3d');
   };
 
-  const exit3DMode = (sync: {
-    wx: number;
-    wy: number;
-    ang: number;
-    dayTimeMin: number;
-    stats?: {
-      hp?: number;
-      vest?: number;
-      money?: number;
-      wanted?: number;
-      arrests?: number;
-      weaponId?: number;
-      mags?: Record<number, number>;
-      grenades?: number;
-    };
-  }) => {
+  const exit3DMode = (sync: Sync3DResult) => {
     const engine = engineRef.current;
     setViewMode('2d');
     if (engine) {
@@ -275,6 +277,23 @@ export default function App() {
     }
     engineRef.current?.triggerAction(action);
   };
+
+  const handleOpenPhoneFrom3D = useCallback((sync: Sync3DResult) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.syncFrom3D(sync.wx, sync.wy, sync.ang, sync.dayTimeMin, sync.stats);
+    setFullMapOpen(false);
+    engine.openPhonePanel();
+  }, []);
+
+  const handleOpenMapFrom3D = useCallback((sync: Sync3DResult) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.syncFrom3D(sync.wx, sync.wy, sync.ang, sync.dayTimeMin, sync.stats);
+    engine.closePanel();
+    engine.setPanelOpen(true);
+    setFullMapOpen(true);
+  }, []);
 
   const storyHudState: StoryHudState | null = activeStory
     ? {
@@ -314,17 +333,22 @@ export default function App() {
       {viewMode === '2d' && hud?.mode === 'title' && !activeStory && (
         <TitleScreen
           hasSave={hud.hasSave}
-          onContinue={() => {
+          onContinue2D={() => {
             setActiveStory(null);
             engineRef.current?.continueGame();
           }}
-          onNewGame={() => {
+          onContinue3D={() => {
+            setActiveStory(null);
+            enter3DMode(true);
+          }}
+          onNewGame2D={() => {
             setActiveStory(null);
             engineRef.current?.startNewGame();
           }}
-          onPlay3D={() => {
+          onNewGame3D={() => {
             setActiveStory(null);
-            enter3DMode(true);
+            engineRef.current?.startNewGame();
+            enter3DMode(false);
           }}
           onOpenStoryMode={() => setStoryHubOpen(true)}
         />
@@ -336,6 +360,7 @@ export default function App() {
           engine={engineRef.current}
           layout={layout}
           isFullscreen={isFullscreen}
+          touchControlsVisible={showTouch}
           storySession={storyHudState}
           onToggleFullscreen={toggleFullscreen}
           onOpenLayout={() => setLayoutOpen(true)}
@@ -360,11 +385,17 @@ export default function App() {
         <Game3DView
           world={engineRef.current.world}
           initData={init3D}
+          audio={engineRef.current.getAudio()}
           layout={layout}
           isTouchDevice={isTouchDevice}
           isFullscreen={isFullscreen}
+          unreadSocial={hud?.unreadSocial ?? 0}
+          waypoint={hud?.waypoint ? { x: hud.waypoint.x, y: hud.waypoint.y } : null}
           onToggleFullscreen={toggleFullscreen}
           onOpenLayout={() => setLayoutOpen(true)}
+          onOpenPhone={handleOpenPhoneFrom3D}
+          onOpenMap={handleOpenMapFrom3D}
+          onClearWaypoint={() => engineRef.current?.clearWaypoint()}
           onExitTo2D={exit3DMode}
           onExitStory={activeStory ? () => handleExitStory('title') : undefined}
         />

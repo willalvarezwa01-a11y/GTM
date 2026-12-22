@@ -1,0 +1,18 @@
+CARPETA DE CANCIONES PARA LA RADIO DE GRAND THEFT MADERA
+========================================================
+
+Mete aquí tus archivos de música ANTES de compilar el APK en GitHub:
+
+Formatos compatibles:
+  .mp3, .m4a, .ogg, .wav, .aac, .flac, .webm
+
+Cómo funciona:
+1. Copia o sube tus canciones directamente dentro de esta carpeta ("canciones-radio/").
+   Puedes usar nombres normales como:
+     01 - Mi Corrido.mp3
+     02 - Norteña.mp3
+2. Sube los cambios a GitHub y deja que se genere el APK (o ejecuta "npm run cap:sync").
+3. Todas las canciones que metas aquí se empacan automáticamente dentro del APK
+   (funcionan 100% sin internet), tanto en modo 2D como en modo 3D.
+4. Dentro del juego, toca el ícono de Radio (o presiona la tecla N) hasta llegar a
+   "Tu Radio" para escuchar tus canciones.

@@ -18,7 +18,7 @@ import {
 } from './data';
 import { BuildingInterior, buildBuildingInterior, getTrafficLightPhase } from './interiors';
 import { STORY_PROTAGONISTS, StoryChapter, StoryProtagonistId } from './story';
-import { Faction } from './types';
+import { Faction, WeatherKind } from './types';
 import { hash2, WorldData } from './worldGen';
 
 export type TimePreset3D = 'amanecer' | 'dia' | 'atardecer' | 'noche';
@@ -123,6 +123,9 @@ export interface Hud3DSnapshot {
   storyActive: boolean;
   storyProtagonistId: StoryProtagonistId | null;
   storyAvailableSwitchIds: StoryProtagonistId[];
+  weather: WeatherKind;
+  swimming: boolean;
+  waypoint: { label: string; distM: number } | null;
 }
 
 const SCALE = 0.25; // 1 game px = 0.25m => 1 tile (16px) = 4m
@@ -326,7 +329,7 @@ interface NpcActor {
 }
 
 interface FaunaActor3D {
-  kind: 'deer' | 'cow' | 'horse' | 'dog' | 'bird';
+  kind: 'deer' | 'cow' | 'horse' | 'dog' | 'bird' | 'duck' | 'fish' | 'rabbit' | 'coyote';
   x: number;
   y: number;
   z: number;
@@ -978,6 +981,10 @@ export class CiudadMadera3D {
   private money = 1500;
   private wanted = 0;
   private arrests = 0;
+  private weatherMode: WeatherKind = 'despejado';
+  private isSwimming = false;
+  private rainLines: THREE.LineSegments | null = null;
+  private waterfallSheets: THREE.Mesh[] = [];
   private playerRole: 'civil' | 'pol' | 'mil' = 'civil';
   private playerOnDuty = false;
   private weaponId = 2;
@@ -1041,6 +1048,12 @@ export class CiudadMadera3D {
   private lastSnapshot: Hud3DSnapshot | null = null;
   private hornCooldown = 0;
   private audioCtx: AudioContext | null = null;
+  private swimHopCooldown = 0;
+  private onOpenPhoneCb?: () => void;
+  private onOpenMapCb?: () => void;
+  private onWaypointClearedCb?: () => void;
+  private waypoint3D: { x: number; z: number; label: string } | null = null;
+  private waypointBeaconGroup: THREE.Group | null = null;
 
   // Loop
   private frameId = 0;
@@ -1073,7 +1086,8 @@ export class CiudadMadera3D {
   private onKeyUpBound: (e: KeyboardEvent) => void;
   private onPointerDownBound: (e: PointerEvent) => void;
   private onPointerMoveBound: (e: PointerEvent) => void;
-  private onPointerUpBound: () => void;
+  private onPointerUpBound: (e: PointerEvent) => void;
+  private onPointerCancelBound: () => void;
   private onWheelBound: (e: WheelEvent) => void;
   private onContextLostBound: (e: Event) => void;
   private onContextRestoredBound: () => void;
@@ -1090,6 +1104,7 @@ export class CiudadMadera3D {
       ph: string;
       skin: string;
       dayTimeMin: number;
+      weather?: WeatherKind;
       hp?: number;
       maxHp?: number;
       vest?: number;
@@ -1309,6 +1324,8 @@ export class CiudadMadera3D {
     }
 
     // Sync gameplay stats & 11-weapon arsenal from 2D snapshot
+    this.weatherMode = init.weather || 'despejado';
+    this.buildWeatherRain3D();
     this.hp = init.hp ?? 100;
     this.maxHp = init.maxHp ?? 100;
     this.vest = init.vest ?? 25;
@@ -1571,6 +1588,7 @@ export class CiudadMadera3D {
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.keys.delete(e.code);
     this.onPointerDownBound = (e) => {
+      if (e.pointerType === 'touch') return;
       if (e.button === 0 || e.button === 2) {
         this.dragging = true;
         this.pointerDownButton = e.button;
@@ -1585,7 +1603,7 @@ export class CiudadMadera3D {
       }
     };
     this.onPointerMoveBound = (e) => {
-      if (!this.dragging) return;
+      if (e.pointerType === 'touch' || !this.dragging) return;
       const dx = e.clientX - this.lastMouseX;
       const dy = e.clientY - this.lastMouseY;
       this.dragMoved += Math.hypot(dx, dy);
@@ -1596,8 +1614,9 @@ export class CiudadMadera3D {
       this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0048 * sens, -0.22, 1.46);
       this.lastManualCamTs = performance.now();
     };
-    this.onPointerUpBound = () => {
-      // Short left click/tap fires immediately; right click holds ADS aim
+    this.onPointerUpBound = (e) => {
+      if (e.pointerType === 'touch') return;
+      // Short left click fires immediately on desktop; right click holds ADS aim
       if (
         this.pointerDownButton === 0 &&
         this.cameraPreset !== 'free' &&
@@ -1612,6 +1631,13 @@ export class CiudadMadera3D {
         this.pushHud();
       }
       this.dragging = false;
+    };
+    this.onPointerCancelBound = () => {
+      this.dragging = false;
+      if (this.aimHold) {
+        this.aimHold = false;
+        this.pushHud();
+      }
     };
     this.onWheelBound = (e) => {
       this.camDist = THREE.MathUtils.clamp(this.camDist + e.deltaY * 0.022, 3.8, 115);
@@ -1637,6 +1663,7 @@ export class CiudadMadera3D {
     dom.addEventListener('pointerdown', this.onPointerDownBound);
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerCancelBound);
     dom.addEventListener('wheel', this.onWheelBound, { passive: true });
     dom.addEventListener('contextmenu', this.preventCtx);
     dom.addEventListener('webglcontextlost', this.onContextLostBound);
@@ -1670,6 +1697,48 @@ export class CiudadMadera3D {
   public setTimePreset(preset: TimePreset3D) {
     this.timePreset = preset;
     this.pushHud();
+  }
+
+  public setWeather(w: WeatherKind) {
+    this.weatherMode = w;
+    if (this.rainLines) this.rainLines.visible = w === 'lluvia';
+    const label = w === 'lluvia' ? 'Lluvia en la Sierra' : w === 'sierra' ? 'Neblina Sierra' : 'Cielo Despejado';
+    this.showToast(`Clima: ${label}`);
+    this.pushHud();
+  }
+
+  public cycleWeather() {
+    const order: WeatherKind[] = ['despejado', 'lluvia', 'sierra'];
+    const next = order[(order.indexOf(this.weatherMode) + 1) % order.length];
+    this.setWeather(next);
+  }
+
+  private buildWeatherRain3D() {
+    const count = this.isSoftwareGl ? 220 : 480;
+    const positions = new Float32Array(count * 6);
+    for (let i = 0; i < count; i++) {
+      const rx = (Math.random() - 0.5) * 64;
+      const ry = Math.random() * 28;
+      const rz = (Math.random() - 0.5) * 64;
+      positions[i * 6 + 0] = rx;
+      positions[i * 6 + 1] = ry;
+      positions[i * 6 + 2] = rz;
+      positions[i * 6 + 3] = rx - 0.14;
+      positions[i * 6 + 4] = ry - 1.35;
+      positions[i * 6 + 5] = rz + 0.08;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: 0xcbe7ff,
+      transparent: true,
+      opacity: 0.44,
+    });
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.frustumCulled = false;
+    lines.visible = this.weatherMode === 'lluvia';
+    this.scene.add(lines);
+    this.rainLines = lines;
   }
 
   public setCameraPreset(preset: CameraPreset3D) {
@@ -1717,6 +1786,167 @@ export class CiudadMadera3D {
   public zoomCamera(delta: number) {
     this.camDist = THREE.MathUtils.clamp(this.camDist + delta, 3.8, 115);
     this.lastManualCamTs = performance.now();
+  }
+
+  public setOverlayCallbacks(cbs: {
+    onOpenPhone?: () => void;
+    onOpenMap?: () => void;
+    onWaypointCleared?: () => void;
+  }) {
+    this.onOpenPhoneCb = cbs.onOpenPhone;
+    this.onOpenMapCb = cbs.onOpenMap;
+    this.onWaypointClearedCb = cbs.onWaypointCleared;
+  }
+
+  public setWaypoint(wx: number, wy: number, label = 'GPS') {
+    const x = wx * SCALE;
+    const z = wy * SCALE;
+    this.waypoint3D = { x, z, label };
+    if (!this.waypointBeaconGroup) {
+      const grp = new THREE.Group();
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(1.5, 2.2, 24),
+        new THREE.MeshBasicMaterial({ color: 0x48c6ff, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.25;
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.55, 68, 10, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0x48c6ff, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false })
+      );
+      beam.position.y = 34;
+      grp.add(ring, beam);
+      this.scene.add(grp);
+      this.waypointBeaconGroup = grp;
+    }
+    const gy = this.getTerrainHeight(x, z);
+    this.waypointBeaconGroup.position.set(x, Math.max(-0.3, gy), z);
+    this.waypointBeaconGroup.visible = true;
+    this.pushHud();
+  }
+
+  public clearWaypoint() {
+    this.waypoint3D = null;
+    if (this.waypointBeaconGroup) {
+      this.waypointBeaconGroup.visible = false;
+    }
+    this.pushHud();
+  }
+
+  public drawRadar(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    ctx.save();
+    ctx.fillStyle = '#18241d';
+    ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingEnabled = false;
+
+    const zoom = 2.05;
+    const wx = this.px / SCALE;
+    const wy = this.pz / SCALE;
+    const ptx = wx / T + DX;
+    const pty = wy / T + DY;
+
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.drawImage(
+      this.world.minimapCanvas,
+      -ptx * zoom,
+      -pty * zoom,
+      TW * zoom,
+      TH * zoom
+    );
+
+    const toRX = (gx: number) => (gx / T + DX - ptx) * zoom;
+    const toRY = (gy: number) => (gy / T + DY - pty) * zoom;
+
+    // Shops & key landmarks
+    for (const sh of this.world.shops) {
+      const rx = toRX(sh.x * T);
+      const ry = toRY(sh.y * T);
+      if (Math.abs(rx) > w / 2 + 6 || Math.abs(ry) > h / 2 + 6) continue;
+      ctx.fillStyle =
+        sh.k === 'home' ? '#38d36e' :
+        sh.k === 'arm' ? '#ff595e' :
+        sh.k === 'hosp' ? '#58a6ff' :
+        sh.k === 'gas' ? '#ff9f1c' :
+        sh.k === 'rancho' || sh.k === 'parcela' ? '#9be564' : '#f5b841';
+      ctx.fillRect(rx - 2, ry - 2, 4, 4);
+    }
+
+    // Nearby 3D vehicles
+    for (const v of this.vehicles) {
+      if (v === this.activeVeh) continue;
+      const rx = toRX(v.x / SCALE);
+      const ry = toRY(v.z / SCALE);
+      if (Math.abs(rx) > w / 2 || Math.abs(ry) > h / 2) continue;
+      ctx.fillStyle = v.kind === 'pol' || v.kind === 'mil' || v.kind === 'amb' || v.sirenRedMat ? '#60a5fa' : '#cbd5e1';
+      ctx.fillRect(rx - 1.5, ry - 1.5, 3, 3);
+    }
+
+    // Live 3D police, military & hostiles
+    for (const e of this.enemies) {
+      if (e.dead || e.cuffed) continue;
+      const rx = toRX(e.x / SCALE);
+      const ry = toRY(e.z / SCALE);
+      if (Math.abs(rx) > w / 2 || Math.abs(ry) > h / 2) continue;
+      ctx.fillStyle =
+        e.faction === 'pol' ? '#3d8bfd' :
+        e.faction === 'mil' ? '#70b35e' : '#ff4d4d';
+      ctx.beginPath();
+      ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Active mission / GPS beacon clamped to radar rim
+    const beacons: { x: number; y: number; col: string }[] = [];
+    if (this.activeMission) {
+      beacons.push({
+        x: this.activeMission.tx / SCALE,
+        y: this.activeMission.tz / SCALE,
+        col: '#f5b841',
+      });
+    }
+    if (this.waypoint3D) {
+      beacons.push({
+        x: this.waypoint3D.x / SCALE,
+        y: this.waypoint3D.z / SCALE,
+        col: '#48c6ff',
+      });
+    }
+    const maxR = Math.min(w, h) * 0.43;
+    for (const b of beacons) {
+      let rx = toRX(b.x);
+      let ry = toRY(b.y);
+      const dist = Math.hypot(rx, ry);
+      if (dist > maxR) {
+        rx = (rx / dist) * maxR;
+        ry = (ry / dist) * maxR;
+      }
+      ctx.fillStyle = b.col;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Player heading arrow
+    const ang = this.activeVeh ? this.activeVeh.yaw : this.pYaw;
+    ctx.rotate(ang);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(5.8, 0);
+    ctx.lineTo(-3.6, -3.6);
+    ctx.lineTo(-2, 0);
+    ctx.lineTo(-3.6, 3.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#0b1014';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    ctx.restore();
+    ctx.restore();
   }
 
   public teleportToTile(tx: number, ty: number) {
@@ -2096,16 +2326,16 @@ export class CiudadMadera3D {
       if (prev.dashMesh && prev.dashStaticMat) prev.dashMesh.material = prev.dashStaticMat;
       if (prev.playerDriverGroup) prev.playerDriverGroup.visible = false;
 
-      // Exit vehicle to left side (checking safe non-blocked exit!)
+      // Exit vehicle to left side (checking safe non-blocked exit, allowing water so player can swim!)
       const side = Math.cos(prev.yaw - Math.PI / 2);
       const sideZ = Math.sin(prev.yaw - Math.PI / 2);
       let ex = prev.x + side * 3.2;
       let ez = prev.z + sideZ * 3.2;
-      if (this.isSolidAt3D(ex, ez, 0.72, true)) {
+      if (this.isSolidAt3D(ex, ez, 0.72, true, true, true)) {
         ex = prev.x - side * 3.2;
         ez = prev.z - sideZ * 3.2;
       }
-      if (this.isSolidAt3D(ex, ez, 0.72, true)) {
+      if (this.isSolidAt3D(ex, ez, 0.72, true, true, true)) {
         ex = prev.x;
         ez = prev.z;
       }
@@ -2115,7 +2345,11 @@ export class CiudadMadera3D {
       this.activeVeh = null;
       this.playerGroup.visible = this.cameraPreset !== 'first';
       this.fpsRig.visible = this.cameraPreset === 'first';
-      this.playerGroup.position.set(this.px, this.getTerrainHeight(this.px, this.pz), this.pz);
+      const exitTile = this.world.tt(Math.floor(this.px / (T * SCALE)), Math.floor(this.pz / (T * SCALE)));
+      const exitGy = this.getTerrainHeight(this.px, this.pz);
+      this.isSwimming = exitTile === 6;
+      this.py = this.isSwimming ? Math.max(0, -1.48 - exitGy) : 0;
+      this.playerGroup.position.set(this.px, exitGy + this.py, this.pz);
       this.pushHud();
       return;
     }
@@ -2197,7 +2431,7 @@ export class CiudadMadera3D {
     return {
       wx: this.px / SCALE,
       wy: this.pz / SCALE,
-      ang: this.pYaw,
+      ang: this.activeVeh ? this.activeVeh.yaw : this.pYaw,
       dayTimeMin: TIME_SETTINGS[this.timePreset].dayMin,
       stats: {
         hp: Math.round(this.hp),
@@ -2206,8 +2440,12 @@ export class CiudadMadera3D {
         wanted: this.wanted,
         arrests: this.arrests,
         weaponId: this.weaponId,
+        ownedWeapons: [...this.ownedWeapons],
         mags: { ...this.weaponMags },
         grenades: this.grenades,
+        weather: this.weatherMode,
+        role: this.playerRole,
+        onDuty: this.playerOnDuty,
       },
     };
   }
@@ -4074,8 +4312,12 @@ export class CiudadMadera3D {
     else if (e.code === 'KeyQ') {
       if (this.cameraPreset !== 'free') this.quickHeal();
     } else if (e.code === 'KeyK') this.callBackup('pol');
-    else if (e.code === 'KeyM') this.callBackup('mil');
-    else if (e.code === 'KeyC') {
+    else if (e.code === 'KeyB') this.callBackup('mil');
+    else if (e.code === 'KeyP') this.onOpenPhoneCb?.();
+    else if (e.code === 'KeyM') {
+      if (this.onOpenMapCb) this.onOpenMapCb();
+      else this.callBackup('mil');
+    } else if (e.code === 'KeyC') {
       this.setCameraPreset(this.cameraPreset === 'free' ? 'chase' : 'free');
     } else if (e.code === 'KeyV') {
       const order: CameraPreset3D[] = ['chase', 'wide', 'aerial', 'first', 'free'];
@@ -4137,7 +4379,7 @@ export class CiudadMadera3D {
         if (t === 6) {
           this.waterDepthGrid[idx] = 1.0;
           this.flatMaskGrid[idx] = 1.0;
-        } else if (t === 1 || t === 3 || t === 4 || t === 5 || (t >= 7 && t <= 17)) {
+        } else if (t === 1 || t === 3 || t === 4 || t === 5 || (t >= 8 && t <= 17)) {
           this.flatMaskGrid[idx] = 1.0;
         }
       }
@@ -4193,7 +4435,7 @@ export class CiudadMadera3D {
     return a + (b - a) * fy;
   }
 
-  // Smooth bilinear topographic elevation relief for Ciudad Madera valley, carved riverbeds & Sierra cerros
+  // Smooth bilinear topographic elevation relief for Ciudad Madera valley, carved riverbeds, creeks & Sierra mountains
   private getTerrainHeight(x: number, z: number): number {
     const tx = x / (T * SCALE);
     const ty = z / (T * SCALE);
@@ -4203,9 +4445,9 @@ export class CiudadMadera3D {
     const wDepth = this.sampleGridBilinear(this.waterDepthGrid, tx, ty);
     const fMask = this.sampleGridBilinear(this.flatMaskGrid, tx, ty);
     // Keep urban core, roads, Police HQ, Military HQ & Aeródromo strictly flat at y = 0
-    if (fMask >= 0.92 && tile !== 6 && wDepth < 0.03) return 0;
+    if (fMask >= 0.92 && tile !== 6 && tile !== 7 && wDepth < 0.03) return 0;
 
-    const reliefWeight = Math.max(0, 1 - fMask);
+    const reliefWeight = Math.max(tile === 7 ? 0.85 : 0, 1 - fMask);
 
     const coreX = CX0 + PT * 6;
     const coreY = CY0 + PT * 4.5;
@@ -4213,29 +4455,47 @@ export class CiudadMadera3D {
     const ny = (ty - coreY) / (PT * 6.4);
     const radial = Math.max(0, Math.hypot(nx, ny) - 0.92);
     const rolling =
-      Math.sin(x * 0.011) * Math.cos(z * 0.013) * 1.05 +
-      Math.sin(x * 0.023 + z * 0.019) * 0.42;
+      Math.sin(x * 0.011) * Math.cos(z * 0.013) * 1.15 +
+      Math.sin(x * 0.023 + z * 0.019) * 0.52;
 
     const gauss = (cxT: number, cyT: number, rxT: number, ryT: number, h: number) => {
       const dx = (tx - cxT) / rxT;
       const dy = (ty - cyT) / ryT;
       const d2 = dx * dx + dy * dy;
-      return d2 > 4.2 ? 0 : h * Math.exp(-d2 * 1.15);
+      return d2 > 4.5 ? 0 : h * Math.exp(-d2 * 1.1);
     };
-    const cerros =
-      gauss(CX0 - 20, CY0 - 18, 24, 20, 42) +
-      gauss(CX0 + PT * 12 + 24, CY0 - 10, 22, 22, 36) +
-      gauss(CX0 + PT * 3, CY0 + PT * 10 + 30, 26, 16, 28) +
-      gauss(CX0 + PT * 13 + 18, CY0 + PT * 9 + 20, 28, 24, 48);
+    // Cerro de la Cruz sculpted peak with level lookout summit pad
+    const cerroDist = Math.hypot((tx - 80) / 11, (ty - 15.5) / 7.2);
+    const cerroCruz = cerroDist > 2.2 ? 0 : Math.min(18.5, 20.5 * Math.exp(-cerroDist * cerroDist * 1.35));
 
-    const inTownMask = THREE.MathUtils.smoothstep(Math.hypot(nx, ny), 0.92, 1.48);
+    // Sculpted Sierra Madre ridges & gently sunken green valleys (Tres Ojitos, Golondrinas, Huápoca basin)
+    const valleyDip =
+      gauss(52, -44, 22, 16, 4.2) +
+      gauss(190, -20, 26, 20, 3.8) +
+      gauss(120, 168, 32, 16, 2.5);
+
+    const cerros =
+      gauss(CX0 - 24, CY0 - 20, 26, 22, 46) +
+      gauss(10, 56, 20, 26, 34) +
+      gauss(6, 108, 18, 22, 28) +
+      gauss(CX0 + PT * 12 + 24, CY0 - 12, 24, 24, 40) +
+      gauss(234, -22, 18, 22, 35) +
+      gauss(CX0 + PT * 3, CY0 + PT * 10 + 30, 28, 18, 30) +
+      gauss(CX0 + PT * 13 + 18, CY0 + PT * 9 + 20, 28, 24, 52);
+
+    const inTownMask = THREE.MathUtils.smoothstep(Math.hypot(nx, ny), 0.9, 1.44);
     const hillH =
-      (Math.min(28, radial * radial * 14.5) +
-        rolling * Math.min(1, 0.25 + radial * 1.0) +
-        cerros * inTownMask) *
+      (Math.max(
+        0,
+        Math.min(30, radial * radial * 14.5) +
+          rolling * Math.min(1, 0.25 + radial * 1.0) +
+          cerros * inTownMask -
+          valleyDip
+      ) +
+        cerroCruz) *
       reliefWeight;
 
-    // Carve smooth river/dam bed downward by up to -1.85m
+    // Carve smooth river, creek & dam bed downward by up to -1.95m
     const carved = hillH - wDepth * 1.95;
     if (tile === 6) return Math.min(-0.95, carved);
     return carved;
@@ -4256,8 +4516,8 @@ export class CiudadMadera3D {
     skirt.receiveShadow = true;
     this.scene.add(skirt);
 
-    // Subdivided displaced Ciudad Madera terrain mesh with smooth elevation & sandy shoreline shading
-    const segs = this.isSoftwareGl ? 108 : 156;
+    // Subdivided displaced Ciudad Madera terrain mesh with smooth elevation & valley/mountain/shore shading
+    const segs = this.isSoftwareGl ? 116 : 168;
     const geo = new THREE.PlaneGeometry(planeW, planeH, segs, segs);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -4270,18 +4530,24 @@ export class CiudadMadera3D {
       pos.setY(i, h);
       if (h < -0.55) {
         // Riverbed stone/silt
-        cTemp.setRGB(0.55, 0.62, 0.58);
+        cTemp.setRGB(0.52, 0.60, 0.56);
       } else if (h < 0.08) {
-        // Damp sandy shoreline
-        cTemp.setRGB(0.88, 0.84, 0.72);
-      } else if (h < 9) {
+        // Damp sandy/pebble shoreline
+        cTemp.setRGB(0.86, 0.82, 0.70);
+      } else if (h < 7.5) {
+        // Lush valley meadow & urban level ground
         cTemp.setRGB(1.0, 1.0, 1.0);
-      } else if (h < 22) {
-        const t = (h - 9) / 13;
-        cTemp.setRGB(1.0 - t * 0.14, 0.98 - t * 0.12, 0.92 - t * 0.2);
+      } else if (h < 18) {
+        const t = (h - 7.5) / 10.5;
+        cTemp.setRGB(1.0 - t * 0.14, 0.98 - t * 0.12, 0.92 - t * 0.22);
+      } else if (h < 28) {
+        // Rocky Sierra slopes & Cerro de la Cruz cliffs
+        const t = (h - 18) / 10;
+        cTemp.setRGB(0.86 - t * 0.14, 0.82 - t * 0.16, 0.72 - t * 0.1);
       } else {
-        const t = Math.min(1, (h - 22) / 20);
-        cTemp.setRGB(0.84 - t * 0.16, 0.82 - t * 0.16, 0.74 - t * 0.1);
+        // High granite mountain crests
+        const t = Math.min(1, (h - 28) / 22);
+        cTemp.setRGB(0.72 - t * 0.12, 0.69 - t * 0.12, 0.64 - t * 0.08);
       }
       colors[i * 3] = cTemp.r;
       colors[i * 3 + 1] = cTemp.g;
@@ -4319,9 +4585,8 @@ export class CiudadMadera3D {
       const h = this.getTerrainHeight(wx, wz);
       const wDepth = this.sampleGridBilinear(this.waterDepthGrid, tx, ty);
       const tile = this.world.tt(Math.floor(tx), Math.floor(ty));
-      const isShore = wDepth > 0.04 && wDepth < 0.32;
-      const isHill = h > 5.8;
-      if ((isHill || isShore) && tile !== 3 && tile !== 5 && tile !== 6 && tile !== 15 && tile !== 16 && tile !== 17 && !SOL_TILES.has(tile)) {
+      const isHill = h > 6.5 && wDepth < 0.04;
+      if (isHill && tile !== 3 && tile !== 5 && tile !== 6 && tile !== 15 && tile !== 16 && tile !== 17 && !SOL_TILES.has(tile)) {
         boulderPositions.push([wx, wz, 0.58 + hash2(i, 11, 31) * 1.1]);
       }
     }
@@ -4950,20 +5215,132 @@ export class CiudadMadera3D {
     this.buildParkedPlane(186 * T * SCALE, 136 * T * SCALE);
     this.propColliders.push({ x: 186 * T * SCALE, z: 136 * T * SCALE, r: 4.8 });
 
-    // Concrete Dam Wall along eastern rim of Presa Peñitas
-    const dam = new THREE.Mesh(
-      new THREE.BoxGeometry(2.6, 2.8, 34 * T * SCALE),
-      new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.85, metalness: 0.05 })
-    );
-    dam.position.set(39.8 * T * SCALE, 0.3, 135 * T * SCALE);
-    dam.receiveShadow = true;
-    this.scene.add(dam);
-    this.boxColliders.push({
-      minX: 39.8 * T * SCALE - 1.5,
-      maxX: 39.8 * T * SCALE + 1.5,
-      minZ: (135 - 17) * T * SCALE,
-      maxZ: (135 + 17) * T * SCALE,
+    // Concrete Gravity Dam + Spillway Waterfalls + Control House at Presa Peñitas (driveable roadway stays clear!)
+    const concreteMat = this.getStdMat(0x8d959e, 0.88, 0.06);
+    const darkConcreteMat = this.getStdMat(0x5b6470, 0.9, 0.08);
+    const steelGateMat = this.getStdMat(0x334155, 0.45, 0.65);
+    const foamMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.35,
+      transparent: true,
+      opacity: 0.76,
+      roughness: 0.25,
     });
+    const waterfallMat = new THREE.MeshStandardMaterial({
+      color: 0xbae6fd,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.42,
+      transparent: true,
+      opacity: 0.74,
+      roughness: 0.18,
+      side: THREE.DoubleSide,
+    });
+
+    const damCenterZ = 135 * T * SCALE;
+    const damLen = 35 * T * SCALE;
+    // Submerged & sloped concrete retaining wall just east of the driveable deck
+    const damWall = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.35, damLen), concreteMat);
+    damWall.position.set(40.55 * T * SCALE, -0.78, damCenterZ);
+    damWall.receiveShadow = true;
+    this.scene.add(damWall);
+    const damApron = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.5, damLen), darkConcreteMat);
+    damApron.position.set(41.8 * T * SCALE, -1.65, damCenterZ);
+    damApron.receiveShadow = true;
+    this.scene.add(damApron);
+
+    // 3 Active Spillway Chutes (y = 126, 134, 142) with sluice piers, gates, animated cascading waterfalls & whitewater
+    for (const cy of [126, 134, 142]) {
+      const cz = (cy + 0.5) * T * SCALE;
+      for (const side of [-1, 1]) {
+        const pier = new THREE.Mesh(new THREE.BoxGeometry(2.5, 2.6, 0.85), concreteMat);
+        pier.position.set(40.55 * T * SCALE, 0.1, cz + side * 4.4);
+        this.scene.add(pier);
+        this.boxColliders.push({
+          minX: 40.55 * T * SCALE - 1.25,
+          maxX: 40.55 * T * SCALE + 1.25,
+          minZ: cz + side * 4.4 - 0.45,
+          maxZ: cz + side * 4.4 + 0.45,
+        });
+      }
+      const gateFrame = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.35, 8.2), steelGateMat);
+      gateFrame.position.set(40.85 * T * SCALE, -0.15, cz);
+      this.scene.add(gateFrame);
+
+      const chute = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.38, 8.0), darkConcreteMat);
+      chute.position.set(41.85 * T * SCALE, -0.95, cz);
+      chute.rotation.z = -0.34;
+      this.scene.add(chute);
+
+      const wf = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 8.0), waterfallMat);
+      wf.position.set(42.05 * T * SCALE, -0.78, cz);
+      wf.rotation.order = 'YXZ';
+      wf.rotation.y = Math.PI / 2;
+      wf.rotation.x = -1.16;
+      this.scene.add(wf);
+      this.waterfallSheets.push(wf);
+
+      const foam = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.22, 8.6), foamMat);
+      foam.position.set(43.2 * T * SCALE, -0.32, cz);
+      this.scene.add(foam);
+    }
+
+    // Control House ("Caseta Presa Peñitas") west of north spillway entrance (leaves Carretera 16 entry wide open!)
+    const casetaX = 37.8 * T * SCALE;
+    const casetaZ = 120.2 * T * SCALE;
+    const caseta = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.8, 4.2), concreteMat);
+    caseta.position.set(casetaX, 1.4, casetaZ);
+    const casetaRoof = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.42, 4.6), darkConcreteMat);
+    casetaRoof.position.set(casetaX, 2.95, casetaZ);
+    const beaconLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 8, 8),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xf59e0b, emissiveIntensity: 1.5 })
+    );
+    beaconLight.position.set(casetaX, 3.35, casetaZ);
+    this.scene.add(caseta, casetaRoof, beaconLight);
+    this.boxColliders.push({
+      minX: casetaX - 2.1,
+      maxX: casetaX + 2.1,
+      minZ: casetaZ - 2.1,
+      maxZ: casetaZ + 2.1,
+    });
+
+    // Presón de Golondrinas Concrete Weir Dam & Outflow Waterfall (x = 212..222, z = -35.5)
+    const golWeirX = 217 * T * SCALE;
+    const golWeirZ = -34.5 * T * SCALE;
+    const golWall = new THREE.Mesh(new THREE.BoxGeometry(40, 2.1, 1.8), concreteMat);
+    golWall.position.set(golWeirX, -0.82, golWeirZ);
+    this.scene.add(golWall);
+    const golWf = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.4), waterfallMat);
+    golWf.position.set(golWeirX, -0.74, golWeirZ + 1.35);
+    golWf.rotation.x = -0.35;
+    this.scene.add(golWf);
+    this.waterfallSheets.push(golWf);
+    const golFoam = new THREE.Mesh(new THREE.BoxGeometry(15, 0.2, 4.2), foamMat);
+    golFoam.position.set(golWeirX, -0.32, golWeirZ + 2.6);
+    this.scene.add(golFoam);
+
+    // Cerro de la Cruz Mirador & Monumental Cross (tx = 80, ty = 15.5)
+    const cruzX = 80 * T * SCALE;
+    const cruzZ = 15.5 * T * SCALE;
+    const cruzY = this.getTerrainHeight(cruzX, cruzZ);
+    const stonePlinth = new THREE.Mesh(new THREE.CylinderGeometry(4.8, 5.6, 1.2, 12), this.getStdMat(0x8c857b, 0.92));
+    stonePlinth.position.set(cruzX, cruzY + 0.35, cruzZ);
+    stonePlinth.receiveShadow = true;
+    const pedestal = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.8, 2.2), concreteMat);
+    pedestal.position.set(cruzX, cruzY + 1.4, cruzZ);
+    const crossMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xfde68a,
+      emissiveIntensity: 0.22,
+      roughness: 0.35,
+    });
+    const crossPost = new THREE.Mesh(new THREE.BoxGeometry(0.65, 9.2, 0.65), crossMat);
+    crossPost.position.set(cruzX, cruzY + 6.4, cruzZ);
+    const crossArm = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.65, 0.65), crossMat);
+    crossArm.position.set(cruzX, cruzY + 8.6, cruzZ);
+    this.scene.add(stonePlinth, pedestal, crossPost, crossArm);
+    this.propColliders.push({ x: cruzX, z: cruzZ, r: 1.35 });
   }
 
   private buildHouseInterior(
@@ -5770,11 +6147,13 @@ export class CiudadMadera3D {
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c3d22, roughness: 0.92 });
     const cone1Geo = new THREE.ConeGeometry(2.3, 4.6, 7);
     const cone2Geo = new THREE.ConeGeometry(1.7, 3.8, 7);
+    const cone3Geo = new THREE.ConeGeometry(1.08, 2.7, 7);
     const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
 
     const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, sampled.length);
     const cones1 = new THREE.InstancedMesh(cone1Geo, leafMat, sampled.length);
     const cones2 = new THREE.InstancedMesh(cone2Geo, leafMat, sampled.length);
+    const cones3 = new THREE.InstancedMesh(cone3Geo, leafMat, sampled.length);
 
     sampled.forEach(([x, z, s], i) => {
       const gy = this.getTerrainHeight(x, z);
@@ -5794,21 +6173,29 @@ export class CiudadMadera3D {
       _mat4.compose(_v3, _quat, _scale);
       cones2.setMatrixAt(i, _mat4);
 
+      _v3.set(x, gy + 8.6 * s, z);
+      _mat4.compose(_v3, _quat, _scale);
+      cones3.setMatrixAt(i, _mat4);
+
       const tint = hash2(x, z, 12);
       _col.setHex(tint < 0.33 ? 0x1e522a : tint < 0.66 ? 0x266332 : 0x2f6e36);
       cones1.setColorAt(i, _col);
       _col.offsetHSL(0, 0, 0.05);
       cones2.setColorAt(i, _col);
+      _col.offsetHSL(0, 0, 0.04);
+      cones3.setColorAt(i, _col);
     });
 
-    for (const m of [trunks, cones1, cones2]) {
+    for (const m of [trunks, cones1, cones2, cones3]) {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
       m.computeBoundingSphere();
       this.scene.add(m);
     }
 
-    // Richer Sierra flora: instanced shrubs, wildflowers & agave/nopal clusters
+    // Valley Oaks (Encinos) & Riverbank Willows (Sauces) + River Reeds (Tules) + Shrubs/Flowers/Agaves
+    const oakCoords: Array<[number, number, number, boolean]> = [];
+    const reedCoords: Array<[number, number, number]> = [];
     const shrubCoords: Array<[number, number, number]> = [];
     const flowerCoords: Array<[number, number, number]> = [];
     const agaveCoords: Array<[number, number, number]> = [];
@@ -5816,16 +6203,75 @@ export class CiudadMadera3D {
     for (let ty = -DY + 4; ty < TH - DY - 4; ty += strideFlora) {
       for (let tx = -DX + 4; tx < TW - DX - 4; tx += strideFlora) {
         const tile = this.world.tt(tx, ty);
-        if (tile !== 0 && tile !== 2 && tile !== 4) continue;
-        const h = hash2(tx, ty, 51);
         const wx = (tx + 0.2 + hash2(tx, ty, 52) * 0.6) * T * SCALE;
         const wz = (ty + 0.2 + hash2(tx, ty, 53) * 0.6) * T * SCALE;
-        if (h < 0.22 && shrubCoords.length < 480) shrubCoords.push([wx, wz, 0.75 + hash2(tx, ty, 54) * 0.8]);
-        else if (h < 0.34 && flowerCoords.length < 420) flowerCoords.push([wx, wz, 0.6 + hash2(tx, ty, 55) * 0.55]);
-        else if (h < 0.41 && this.getTerrainHeight(wx, wz) > 1.8 && agaveCoords.length < 220) {
+        const fMask = this.sampleGridBilinear(this.flatMaskGrid, tx, ty);
+        const wDepth = this.sampleGridBilinear(this.waterDepthGrid, tx, ty);
+        if (tile !== 3 && tile !== 5 && tile !== 13 && tile !== 16 && tile !== 6 && wDepth > 0.14 && wDepth < 0.56 && reedCoords.length < 360) {
+          reedCoords.push([wx, wz, 0.8 + hash2(tx, ty, 57) * 0.7]);
+        }
+        if (tile !== 0 && tile !== 2 && tile !== 4 && tile !== 14) continue;
+        const h = hash2(tx, ty, 51);
+        if (tile === 0 && fMask < 0.45 && wDepth < 0.04 && h > 0.84 && oakCoords.length < 220) {
+          oakCoords.push([wx, wz, 0.85 + hash2(tx, ty, 58) * 0.45, false]);
+        } else if (h < 0.22 && shrubCoords.length < 520) {
+          shrubCoords.push([wx, wz, 0.75 + hash2(tx, ty, 54) * 0.8]);
+        } else if (h < 0.36 && flowerCoords.length < 480) {
+          flowerCoords.push([wx, wz, 0.6 + hash2(tx, ty, 55) * 0.55]);
+        } else if (h < 0.43 && this.getTerrainHeight(wx, wz) > 1.8 && agaveCoords.length < 240) {
           agaveCoords.push([wx, wz, 0.7 + hash2(tx, ty, 56) * 0.65]);
         }
       }
+    }
+
+    if (oakCoords.length > 0) {
+      const oakTrunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 2.6, 6);
+      const oakCrownGeo = new THREE.DodecahedronGeometry(2.1, 1);
+      const oakTrunks = new THREE.InstancedMesh(oakTrunkGeo, trunkMat, oakCoords.length);
+      const oakCrowns = new THREE.InstancedMesh(oakCrownGeo, leafMat, oakCoords.length);
+      oakCoords.forEach(([x, z, s, isWillow], i) => {
+        const gy = this.getTerrainHeight(x, z);
+        this.propColliders.push({ x, z, r: 0.5 * s });
+        _v3.set(x, gy + 1.3 * s, z);
+        _quat.identity();
+        _scale.setScalar(s);
+        _mat4.compose(_v3, _quat, _scale);
+        oakTrunks.setMatrixAt(i, _mat4);
+
+        _v3.set(x, gy + (isWillow ? 3.1 : 3.5) * s, z);
+        _quat.setFromAxisAngle(_up, hash2(x, z, 71) * Math.PI);
+        _scale.set(s * (isWillow ? 1.35 : 1.15), s * (isWillow ? 0.95 : 0.82), s * (isWillow ? 1.35 : 1.15));
+        _mat4.compose(_v3, _quat, _scale);
+        oakCrowns.setMatrixAt(i, _mat4);
+        _col.setHex(isWillow ? 0x4d7c3f : i % 2 === 0 ? 0x3b6e2f : 0x527932);
+        oakCrowns.setColorAt(i, _col);
+      });
+      for (const m of [oakTrunks, oakCrowns]) {
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        m.computeBoundingSphere();
+        this.scene.add(m);
+      }
+    }
+
+    if (reedCoords.length > 0) {
+      const reedGeo = new THREE.CylinderGeometry(0.05, 0.09, 1.45, 5);
+      const reedMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+      const reeds = new THREE.InstancedMesh(reedGeo, reedMat, reedCoords.length);
+      reedCoords.forEach(([x, z, s], i) => {
+        const gy = this.getTerrainHeight(x, z);
+        _v3.set(x, gy + 0.55 * s, z);
+        _quat.setFromEuler(new THREE.Euler((hash2(x, z, 73) - 0.5) * 0.25, hash2(x, z, 74) * Math.PI, (hash2(x, z, 75) - 0.5) * 0.25));
+        _scale.set(s, s, s);
+        _mat4.compose(_v3, _quat, _scale);
+        reeds.setMatrixAt(i, _mat4);
+        _col.setHex(i % 3 === 0 ? 0x4d7c0f : i % 3 === 1 ? 0x65a30d : 0x84a93c);
+        reeds.setColorAt(i, _col);
+      });
+      reeds.instanceMatrix.needsUpdate = true;
+      if (reeds.instanceColor) reeds.instanceColor.needsUpdate = true;
+      reeds.computeBoundingSphere();
+      this.scene.add(reeds);
     }
 
     if (shrubCoords.length > 0) {
@@ -7692,31 +8138,63 @@ export class CiudadMadera3D {
         wingR = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.55), bodyMat);
         wingR.position.set(0, 0.04, 0.32);
         grp.add(body, wingL, wingR);
+      } else if (kind === 'duck') {
+        const bodyMat = this.getStdMat(color, 0.84);
+        const headMat = this.getStdMat(0x1b5e3a, 0.78);
+        const billMat = this.getStdMat(0xf59e0b, 0.7);
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.24, 0.34), bodyMat);
+        body.position.y = 0.08;
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), headMat);
+        head.position.set(0.24, 0.25, 0);
+        const bill = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.14), billMat);
+        bill.position.set(0.4, 0.22, 0);
+        grp.add(body, head, bill);
+      } else if (kind === 'fish') {
+        const fishMat = this.getStdMat(color, 0.35, 0.25);
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.16, 0.12), fishMat);
+        const tail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.2, 0.05), fishMat);
+        tail.position.set(-0.3, 0, 0);
+        grp.add(body, tail);
       } else {
         const isCow = kind === 'cow';
         const isHorse = kind === 'horse';
         const isDeer = kind === 'deer';
-        const bodyLen = isHorse ? 1.85 : isCow ? 1.7 : isDeer ? 1.25 : 0.72;
-        const bodyH = isHorse ? 0.74 : isCow ? 0.82 : isDeer ? 0.56 : 0.34;
-        const bodyW = isHorse ? 0.68 : isCow ? 0.85 : isDeer ? 0.48 : 0.32;
-        const legH = isHorse ? 1.05 : isCow ? 0.72 : isDeer ? 0.78 : 0.32;
+        const isRabbit = kind === 'rabbit';
+        const isCoyote = kind === 'coyote';
+        const bodyLen = isHorse ? 1.85 : isCow ? 1.7 : isDeer ? 1.25 : isCoyote ? 1.05 : isRabbit ? 0.38 : 0.72;
+        const bodyH = isHorse ? 0.74 : isCow ? 0.82 : isDeer ? 0.56 : isCoyote ? 0.42 : isRabbit ? 0.22 : 0.34;
+        const bodyW = isHorse ? 0.68 : isCow ? 0.85 : isDeer ? 0.48 : isCoyote ? 0.36 : isRabbit ? 0.22 : 0.32;
+        const legH = isHorse ? 1.05 : isCow ? 0.72 : isDeer ? 0.78 : isCoyote ? 0.46 : isRabbit ? 0.14 : 0.32;
         const mat = this.getStdMat(color, 0.88);
         const body = new THREE.Mesh(new THREE.BoxGeometry(bodyLen, bodyH, bodyW), mat);
         body.position.set(0, legH + bodyH * 0.45, 0);
         const head = new THREE.Mesh(
           new THREE.BoxGeometry(
-            isHorse ? 0.52 : isCow ? 0.46 : isDeer ? 0.36 : 0.24,
-            isHorse ? 0.34 : isCow ? 0.42 : isDeer ? 0.28 : 0.22,
-            isHorse ? 0.32 : isCow ? 0.44 : isDeer ? 0.28 : 0.24
+            isHorse ? 0.52 : isCow ? 0.46 : isDeer ? 0.36 : isCoyote ? 0.32 : isRabbit ? 0.18 : 0.24,
+            isHorse ? 0.34 : isCow ? 0.42 : isDeer ? 0.28 : isCoyote ? 0.24 : isRabbit ? 0.16 : 0.22,
+            isHorse ? 0.32 : isCow ? 0.44 : isDeer ? 0.28 : isCoyote ? 0.24 : isRabbit ? 0.16 : 0.24
           ),
           mat
         );
         head.position.set(
-          bodyLen * 0.5 + (isHorse ? 0.24 : 0.12),
+          bodyLen * 0.5 + (isHorse ? 0.24 : isRabbit ? 0.08 : 0.12),
           legH + bodyH * (isHorse ? 1.15 : isDeer ? 0.98 : 0.65),
           0
         );
         grp.add(body, head);
+        if (isRabbit) {
+          for (const side of [-1, 1]) {
+            const ear = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.2, 0.05), mat);
+            ear.position.set(head.position.x - 0.02, head.position.y + 0.16, side * 0.05);
+            grp.add(ear);
+          }
+        }
+        if (isCoyote) {
+          const tail = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.14, 0.12), this.getStdMat(0x5c4632, 0.9));
+          tail.position.set(-bodyLen * 0.6, legH + bodyH * 0.42, 0);
+          tail.rotation.z = 0.35;
+          grp.add(tail);
+        }
         if (isHorse) {
           const neck = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.72, 0.28), mat);
           neck.position.set(bodyLen * 0.44, legH + bodyH * 0.82, 0);
@@ -7733,7 +8211,7 @@ export class CiudadMadera3D {
             grp.add(ant);
           }
         }
-        const legGeo = new THREE.BoxGeometry(isCow ? 0.18 : isHorse ? 0.14 : 0.11, legH, isCow ? 0.18 : isHorse ? 0.14 : 0.11);
+        const legGeo = new THREE.BoxGeometry(isCow ? 0.18 : isHorse ? 0.14 : isRabbit ? 0.07 : 0.11, legH, isCow ? 0.18 : isHorse ? 0.14 : isRabbit ? 0.07 : 0.11);
         for (const [lx, lz] of [
           [bodyLen * 0.32, bodyW * 0.32],
           [bodyLen * 0.32, -bodyW * 0.32],
@@ -7748,7 +8226,7 @@ export class CiudadMadera3D {
       }
 
       const gy = this.getTerrainHeight(x, z);
-      const y = kind === 'bird' ? gy + 16 + Math.random() * 14 : gy;
+      const y = kind === 'bird' ? gy + 16 + Math.random() * 14 : kind === 'duck' ? -0.34 : kind === 'fish' ? -0.78 : gy;
       grp.position.set(x, y, z);
       this.scene.add(grp);
       this.fauna.push({
@@ -7764,11 +8242,19 @@ export class CiudadMadera3D {
             ? 11 + Math.random() * 5
             : kind === 'horse'
               ? 5.4
-              : kind === 'dog'
-                ? 3.8
-                : kind === 'deer'
-                  ? 4.4
-                  : 1.7,
+              : kind === 'coyote'
+                ? 4.6
+                : kind === 'rabbit'
+                  ? 4.2
+                  : kind === 'dog'
+                    ? 3.8
+                    : kind === 'deer'
+                      ? 4.4
+                      : kind === 'fish'
+                        ? 2.4
+                        : kind === 'duck'
+                          ? 1.4
+                          : 1.7,
         walk: Math.random() * 10,
         timer: 2 + Math.random() * 5,
         fleeing: false,
@@ -7824,6 +8310,46 @@ export class CiudadMadera3D {
     for (let i = 0; i < dogCount; i++) {
       const a = (i / dogCount) * Math.PI * 2;
       addAnimal('dog', centerX + Math.cos(a) * (36 + (i % 3) * 14), centerZ + Math.sin(a) * (32 + (i % 2) * 14), i % 3 === 0 ? 0xc28f5c : i % 3 === 1 ? 0x3b2f2f : 0x9ca3af);
+    }
+
+    // Ducks & Fish on Presa Peñitas, Presón de Golondrinas, Laguna El 3, Río Huápoca & Río Sirupa
+    const waterFaunaSpots: Array<[number, number]> = [
+      [25 * T * SCALE, 136 * T * SCALE],
+      [208 * T * SCALE, -44 * T * SCALE],
+      [20 * T * SCALE, 84 * T * SCALE],
+      [-45 * T * SCALE, 20 * T * SCALE],
+      [237 * T * SCALE, 110 * T * SCALE],
+    ];
+    for (const [wx, wz] of waterFaunaSpots) {
+      const ducks = this.isSoftwareGl ? 2 : 3;
+      for (let i = 0; i < ducks; i++) {
+        addAnimal('duck', wx + (i - 1) * 3.5, wz + (i % 2) * 3.0, i % 2 === 0 ? 0x7c5333 : 0x92623a);
+      }
+      const fishes = this.isSoftwareGl ? 2 : 4;
+      for (let i = 0; i < fishes; i++) {
+        addAnimal('fish', wx + (i - 1.5) * 2.8, wz - (i % 2) * 3.2, i % 2 === 0 ? 0x94a3b8 : 0xf59e0b);
+      }
+    }
+
+    // Rabbits in green valleys (Tres Ojitos, Golondrinas, Nahuerachi) & Coyotes in Sierra slopes
+    const valleySpots: Array<[number, number]> = [
+      [48 * T * SCALE, -38 * T * SCALE],
+      [182 * T * SCALE, -24 * T * SCALE],
+      [-18 * T * SCALE, 12 * T * SCALE],
+    ];
+    for (const [vx, vz] of valleySpots) {
+      for (let i = 0; i < 3; i++) {
+        addAnimal('rabbit', vx + i * 4.5, vz + (i % 2) * 3.5, i % 2 === 0 ? 0xb8ad9e : 0x8f8273);
+      }
+    }
+    const coyoteSpots: Array<[number, number]> = [
+      [18 * T * SCALE, 48 * T * SCALE],
+      [226 * T * SCALE, -12 * T * SCALE],
+    ];
+    for (const [cx, cz] of coyoteSpots) {
+      for (let i = 0; i < 3; i++) {
+        addAnimal('coyote', cx + i * 5.0, cz + (i % 2) * 4.0, 0x9b8164);
+      }
     }
 
     // Soaring Sierra birds overhead
@@ -7885,7 +8411,14 @@ export class CiudadMadera3D {
     };
   }
 
-  private isSolidAt3D(x: number, z: number, radius = 0.85, checkProps = true, checkBoxes = true): boolean {
+  private isSolidAt3D(
+    x: number,
+    z: number,
+    radius = 0.85,
+    checkProps = true,
+    checkBoxes = true,
+    allowWater = false
+  ): boolean {
     const pts =
       radius > 0.1
         ? [
@@ -7900,7 +8433,10 @@ export class CiudadMadera3D {
       const tx = Math.floor(px / (T * SCALE));
       const ty = Math.floor(pz / (T * SCALE));
       if (tx <= -DX + 2 || ty <= -DY + 2 || tx >= TW - DX - 2 || ty >= TH - DY - 2) return true;
-      if (SOL_TILES.has(this.world.tt(tx, ty))) return true;
+      const tile = this.world.tt(tx, ty);
+      if (!allowWater && tile === 6) return true;
+      const isCruzLookout = tile === 7 && tx >= 72 && tx <= 90 && ty >= 11 && ty <= 21;
+      if (!isCruzLookout && SOL_TILES.has(tile)) return true;
     }
     const CELL = 16;
     const cx0 = Math.floor((x - radius) / CELL);
@@ -7945,13 +8481,14 @@ export class CiudadMadera3D {
     yaw: number,
     len: number,
     wid: number,
-    checkProps = true
+    checkProps = true,
+    allowWater = false
   ): boolean {
     const ca = Math.cos(yaw);
     const sa = Math.sin(yaw);
     const r = wid * 0.46;
     for (const off of [-len * 0.34, 0, len * 0.34]) {
-      if (this.isSolidAt3D(x + ca * off, z + sa * off, r, checkProps, true)) return true;
+      if (this.isSolidAt3D(x + ca * off, z + sa * off, r, checkProps, true, allowWater)) return true;
     }
     return false;
   }
@@ -8340,17 +8877,43 @@ export class CiudadMadera3D {
   private updateLighting(dt: number) {
     const t = TIME_SETTINGS[this.timePreset];
     const lam = 3.2;
+    const isRain = this.weatherMode === 'lluvia';
+    const isMist = this.weatherMode === 'sierra';
     _col.setHex(t.sky);
+    if (isRain) _col.lerp(new THREE.Color(0x4b5c6e), 0.55);
+    else if (isMist) _col.lerp(new THREE.Color(0x9fb0bc), 0.42);
     (this.scene.background as THREE.Color).lerp(_col, 1 - Math.exp(-lam * dt));
     const fog = this.scene.fog as THREE.Fog;
     _col.setHex(t.fog);
+    if (isRain) _col.lerp(new THREE.Color(0x526373), 0.55);
+    else if (isMist) _col.lerp(new THREE.Color(0xa6b6c2), 0.48);
     fog.color.lerp(_col, 1 - Math.exp(-lam * dt));
-    fog.near = THREE.MathUtils.damp(fog.near, t.fogNear, lam, dt);
-    fog.far = THREE.MathUtils.damp(fog.far, t.fogFar, lam, dt);
+    const targetNear = isRain ? t.fogNear * 0.5 : isMist ? t.fogNear * 0.42 : t.fogNear;
+    const targetFar = isRain ? t.fogFar * 0.55 : isMist ? t.fogFar * 0.48 : t.fogFar;
+    fog.near = THREE.MathUtils.damp(fog.near, targetNear, lam, dt);
+    fog.far = THREE.MathUtils.damp(fog.far, targetFar, lam, dt);
 
     _col.setHex(t.sunColor);
     this.sun.color.lerp(_col, 1 - Math.exp(-lam * dt));
-    this.sun.intensity = THREE.MathUtils.damp(this.sun.intensity, t.sunIntensity, lam, dt);
+    const sunMul = isRain ? 0.52 : isMist ? 0.72 : 1;
+    this.sun.intensity = THREE.MathUtils.damp(this.sun.intensity, t.sunIntensity * sunMul, lam, dt);
+
+    if (this.rainLines) {
+      this.rainLines.visible = isRain && !this.activeHouse;
+      if (this.rainLines.visible) {
+        const posAttr = this.rainLines.geometry.attributes.position as THREE.BufferAttribute;
+        const dropFall = 34 * dt;
+        const cnt = posAttr.count / 2;
+        for (let i = 0; i < cnt; i++) {
+          let y0 = posAttr.getY(i * 2) - dropFall;
+          if (y0 < -1.5) y0 += 28;
+          posAttr.setY(i * 2, y0);
+          posAttr.setY(i * 2 + 1, y0 - 1.35);
+        }
+        posAttr.needsUpdate = true;
+        this.rainLines.position.set(this.px, this.getTerrainHeight(this.px, this.pz), this.pz);
+      }
+    }
 
     // Move shadow camera around player for razor-sharp shadows everywhere on the map!
     this.sun.position.set(
@@ -8463,52 +9026,6 @@ export class CiudadMadera3D {
     this.gpPrevBtns = gp.buttons.map((_, idx) => b(idx));
   }
 
-  private pollGamepad3D() {
-    if (typeof navigator === 'undefined' || !navigator.getGamepads) return;
-    const pads = navigator.getGamepads();
-    const gp = pads?.[0];
-    if (!gp || !gp.connected) {
-      this.gpMoveX = 0;
-      this.gpMoveY = 0;
-      this.gpLookX = 0;
-      this.gpLookY = 0;
-      this.gpFire = false;
-      this.gpJump = false;
-      this.gpBrake = false;
-      this.gpSprint = false;
-      return;
-    }
-    const dz = (v: number) => (Math.abs(v) < 0.16 ? 0 : v);
-    this.gpMoveX = dz(gp.axes[0] || 0);
-    this.gpMoveY = dz(gp.axes[1] || 0);
-    this.gpLookX = dz(gp.axes[2] || 0);
-    this.gpLookY = dz(gp.axes[3] || 0);
-
-    const b = (i: number) => Boolean(gp.buttons[i]?.pressed || (gp.buttons[i]?.value ?? 0) > 0.35);
-    const edge = (i: number) => b(i) && !this.gpPrevBtns[i];
-
-    if (edge(3)) this.toggleVehicle(); // Y: Enter / Exit vehicle
-    if (edge(2)) this.triggerXboxX(); // X: Interact / Reload / Lights
-    if (edge(4)) {
-      if (this.activeVeh) this.playHorn();
-      else this.cycleWeapon(-1);
-    }
-    if (edge(5)) {
-      if (this.activeVeh) this.toggleSiren();
-      else this.cycleWeapon(1);
-    }
-
-    this.gpFire = !this.activeVeh && (b(1) || b(7)); // B or RT
-    this.gpBrake = Boolean(this.activeVeh && b(1)); // B handbrake in vehicle
-    this.gpJump = !this.activeVeh && b(0); // A jump on foot
-    this.gpSprint = b(10) || Boolean(this.activeVeh && b(0)); // L3 or A turbo in vehicle
-    if (!this.activeVeh && b(6) !== Boolean(this.gpPrevBtns[6])) {
-      this.aimHold = b(6); // LT hold aim
-    }
-
-    this.gpPrevBtns = gp.buttons.map((_, idx) => b(idx));
-  }
-
   private updateSimulation(dt: number) {
     this.elapsed += dt;
     if (this.hornCooldown > 0) this.hornCooldown -= dt;
@@ -8516,8 +9033,14 @@ export class CiudadMadera3D {
     // Spin parked plane prop slowly
     if (this.propMesh) this.propMesh.rotation.x += dt * 10;
 
-    // Subtle water shimmer height breathing + pulsing HQ beacon rings + animated military barrier gate
+    // Subtle water shimmer height breathing + waterfall turbulence + pulsing HQ beacon rings
     this.waterMesh.position.y = Math.sin(this.elapsed * 1.4) * 0.035;
+    for (let i = 0; i < this.waterfallSheets.length; i++) {
+      const wf = this.waterfallSheets[i];
+      const wfMat = wf.material as THREE.MeshStandardMaterial;
+      wfMat.opacity = 0.65 + Math.sin(this.elapsed * 10 + i * 1.7) * 0.14;
+      wfMat.emissiveIntensity = 0.36 + Math.cos(this.elapsed * 12 + i) * 0.12;
+    }
     if (this.playerHitCd > 0) this.playerHitCd -= dt;
     if (this.hitStunTimer > 0) {
       this.hitStunTimer = Math.max(0, this.hitStunTimer - dt);
@@ -8534,6 +9057,14 @@ export class CiudadMadera3D {
     if (this.polPadRing) this.polPadRing.scale.setScalar(pulse);
     if (this.milPadRing) this.milPadRing.scale.setScalar(pulse);
     if (this.milPadRingEast) this.milPadRingEast.scale.setScalar(pulse);
+    if (this.waypointBeaconGroup && this.waypointBeaconGroup.visible) {
+      this.waypointBeaconGroup.rotation.y += dt * 1.6;
+      if (this.waypoint3D && Math.hypot(this.px - this.waypoint3D.x, this.pz - this.waypoint3D.z) < 6.5) {
+        this.clearWaypoint();
+        this.onWaypointClearedCb?.();
+        this.showToast('Llegaste a tu destino GPS');
+      }
+    }
     if (this.polGateBar) {
       const nearPolGate = Math.hypot(this.px - 76.8 * T * SCALE, this.pz - 121.4 * T * SCALE) < 15;
       const polOpen = nearPolGate || (this.playerOnDuty && this.playerRole === 'pol');
@@ -8635,7 +9166,7 @@ export class CiudadMadera3D {
         const dirSign = v.speed >= -0.4 ? 1 : -1;
         const turnRate = Math.min(1, Math.abs(v.speed) / 8) * 2.25;
         const nextYaw = v.yaw + str * turnRate * dirSign * dt;
-        if (!this.isVehicleBlocked3D(v.x, v.z, nextYaw, v.len, v.wid)) {
+        if (!this.isVehicleBlocked3D(v.x, v.z, nextYaw, v.len, v.wid, true, true)) {
           v.yaw = nextYaw;
         }
       } else {
@@ -8661,14 +9192,14 @@ export class CiudadMadera3D {
         }
       }
 
-      // Realistic water resistance & splashes when crossing rivers/shallow dams
+      // Realistic water resistance & splashes when crossing rivers/dams
       const vTile = this.world.tt(Math.floor(v.x / (T * SCALE)), Math.floor(v.z / (T * SCALE)));
       const vWaterD =
         vTile === 16 ? 0 : this.sampleGridBilinear(this.waterDepthGrid, v.x / (T * SCALE), v.z / (T * SCALE));
       if (this.waterSplashCd > 0) this.waterSplashCd -= dt;
       if (vWaterD > 0.22 && !v.dead) {
-        v.speed *= Math.exp(-1.9 * vWaterD * dt);
-        if (Math.abs(v.speed) > 3.2 && this.waterSplashCd <= 0) {
+        v.speed *= Math.exp(-(vWaterD > 0.6 ? 3.5 : 1.9) * vWaterD * dt);
+        if (Math.abs(v.speed) > 2.4 && this.waterSplashCd <= 0) {
           this.waterSplashCd = 0.085;
           const gyW = this.getTerrainHeight(v.x, v.z);
           this.spawnWaterSplash(v.x, Math.max(-0.25, gyW + 0.3), v.z, 5);
@@ -8681,9 +9212,9 @@ export class CiudadMadera3D {
       for (let s = 0; s < subSteps; s++) {
         const stepX = (Math.cos(v.yaw) * travel) / subSteps;
         const stepZ = (Math.sin(v.yaw) * travel) / subSteps;
-        if (!this.isVehicleBlocked3D(v.x + stepX, v.z, v.yaw, v.len, v.wid)) v.x += stepX;
+        if (!this.isVehicleBlocked3D(v.x + stepX, v.z, v.yaw, v.len, v.wid, true, true)) v.x += stepX;
         else hitWall = true;
-        if (!this.isVehicleBlocked3D(v.x, v.z + stepZ, v.yaw, v.len, v.wid)) v.z += stepZ;
+        if (!this.isVehicleBlocked3D(v.x, v.z + stepZ, v.yaw, v.len, v.wid, true, true)) v.z += stepZ;
         else hitWall = true;
         if (hitWall) break;
       }
@@ -8795,8 +9326,14 @@ export class CiudadMadera3D {
         this.camYaw += diff * (1 - Math.exp(-recenterRate * dt));
       }
     } else {
-      // On-foot third-person movement relative to camera yaw (inside house OR outside on terrain relief!)
-      const speed = sprint ? 14.5 : 8.8;
+      // On-foot & real 3D swimming movement relative to camera yaw
+      const pTileBefore = this.world.tt(Math.floor(this.px / (T * SCALE)), Math.floor(this.pz / (T * SCALE)));
+      const pWaterBefore =
+        this.activeHouse || pTileBefore === 16
+          ? 0
+          : this.sampleGridBilinear(this.waterDepthGrid, this.px / (T * SCALE), this.pz / (T * SCALE));
+      const inDeepWaterNow = !this.activeHouse && pTileBefore !== 16 && (pTileBefore === 6 || pWaterBefore > 0.34);
+      const speed = inDeepWaterNow ? (sprint ? 8.6 : 5.8) : sprint ? 14.5 : 8.8;
       const camFwdX = Math.cos(this.camYaw);
       const camFwdZ = Math.sin(this.camYaw);
       const camRightX = -camFwdZ;
@@ -8819,15 +9356,15 @@ export class CiudadMadera3D {
           if (!this.isBlockedInsideHouse(h, cx, this.pz, 0.48, pFloor)) this.px = cx;
           if (!this.isBlockedInsideHouse(h, this.px, cz, 0.48, pFloor)) this.pz = cz;
         } else {
-          if (!this.isSolidAt3D(nx, this.pz, 0.72)) this.px = nx;
-          if (!this.isSolidAt3D(this.px, nz, 0.72)) this.pz = nz;
+          if (!this.isSolidAt3D(nx, this.pz, 0.72, true, true, true)) this.px = nx;
+          if (!this.isSolidAt3D(this.px, nz, 0.72, true, true, true)) this.pz = nz;
         }
         if (!this.touchFire && !this.gpFire && !this.keys.has('KeyG') && !this.isAiming() && this.cameraPreset !== 'first') {
           const targetYaw = Math.atan2(mz, mx);
           const diff = Math.atan2(Math.sin(targetYaw - this.pYaw), Math.cos(targetYaw - this.pYaw));
           this.pYaw += diff * (1 - Math.exp(-12 * dt));
         }
-        this.pWalk += dt * (sprint ? 12 : 7.8) * mag;
+        this.pWalk += dt * (inDeepWaterNow ? (sprint ? 9.5 : 6.4) : sprint ? 12 : 7.8) * mag;
       } else {
         this.pWalk = 0;
       }
@@ -8837,45 +9374,85 @@ export class CiudadMadera3D {
       }
       if (!this.activeHouse) this.pushActorOutOfVehicles3D(0.68);
 
-      const supportY = this.activeHouse
-        ? this.getInteriorFloorRelY(this.activeHouse, this.px, this.pz, this.py)
-        : 0;
-      if ((this.keys.has('Space') || this.touchJump || this.gpJump) && this.py <= supportY + 0.08) this.vy = 9.5;
-      this.vy -= 26 * dt;
-      this.py += this.vy * dt;
-      if (this.py < supportY) {
-        this.py = supportY;
-        this.vy = 0;
-      } else if (this.activeHouse && Math.abs(this.py - supportY) < 0.55 && this.vy <= 0) {
-        // Snap smoothly while walking down the wooden stairs
-        this.py = THREE.MathUtils.damp(this.py, supportY, 20, dt);
-      }
+      const pTile = this.world.tt(Math.floor(this.px / (T * SCALE)), Math.floor(this.pz / (T * SCALE)));
+      const pWaterD =
+        this.activeHouse || pTile === 16
+          ? 0
+          : this.sampleGridBilinear(this.waterDepthGrid, this.px / (T * SCALE), this.pz / (T * SCALE));
+      this.isSwimming = !this.activeHouse && pTile !== 16 && (pTile === 6 || pWaterD > 0.34);
 
-      // Foot water splashes & light drag when wading in river/shallow water
-      if (!this.activeHouse) {
+      const gy = this.activeHouse ? this.activeHouse.floorY + 0.22 : this.getTerrainHeight(this.px, this.pz);
+      if (this.swimHopCooldown > 0) this.swimHopCooldown -= dt;
+      if (this.isSwimming) {
+        // Buoyant water float at water surface (-0.34m) + jump hop onto piers/banks
+        const targetSurfaceWorldY = (ml > 0.08 ? -1.06 : -1.72) + Math.sin(this.elapsed * 3.2) * 0.05;
+        const floatTargetPy = Math.max(0, targetSurfaceWorldY - gy);
+        if ((this.keys.has('Space') || this.touchJump || this.gpJump) && this.swimHopCooldown <= 0 && this.py <= floatTargetPy + 0.38) {
+          this.vy = 8.4;
+          this.swimHopCooldown = 0.45;
+        }
+        if (this.swimHopCooldown > 0.12) {
+          this.vy -= 24 * dt;
+          this.py = Math.max(floatTargetPy, this.py + this.vy * dt);
+        } else {
+          this.vy = (floatTargetPy - this.py) * 8.5;
+          this.py = THREE.MathUtils.damp(this.py, floatTargetPy, 9.0, dt);
+        }
         if (this.waterSplashCd > 0) this.waterSplashCd -= dt;
-        const pTile = this.world.tt(Math.floor(this.px / (T * SCALE)), Math.floor(this.pz / (T * SCALE)));
-        const pWaterD =
-          pTile === 16 ? 0 : this.sampleGridBilinear(this.waterDepthGrid, this.px / (T * SCALE), this.pz / (T * SCALE));
-        if (pWaterD > 0.24 && ml > 0.1 && this.waterSplashCd <= 0) {
-          this.waterSplashCd = 0.2;
-          this.spawnWaterSplash(this.px, -0.15, this.pz, 3);
+        if (this.waterSplashCd <= 0 && (ml > 0.1 || Math.random() < dt * 2.5)) {
+          this.waterSplashCd = ml > 0.1 ? 0.18 : 0.48;
+          this.spawnWaterSplash(this.px, -0.22, this.pz, ml > 0.1 ? 4 : 2);
+        }
+      } else {
+        const supportY = this.activeHouse
+          ? this.getInteriorFloorRelY(this.activeHouse, this.px, this.pz, this.py)
+          : 0;
+        if ((this.keys.has('Space') || this.touchJump || this.gpJump) && this.py <= supportY + 0.08) this.vy = 9.5;
+        this.vy -= 26 * dt;
+        this.py += this.vy * dt;
+        if (this.py < supportY) {
+          this.py = supportY;
+          this.vy = 0;
+        } else if (this.activeHouse && Math.abs(this.py - supportY) < 0.55 && this.vy <= 0) {
+          // Snap smoothly while walking down the wooden stairs
+          this.py = THREE.MathUtils.damp(this.py, supportY, 20, dt);
+        }
+        if (!this.activeHouse && pWaterD > 0.14 && ml > 0.1) {
+          if (this.waterSplashCd > 0) this.waterSplashCd -= dt;
+          if (this.waterSplashCd <= 0) {
+            this.waterSplashCd = 0.22;
+            this.spawnWaterSplash(this.px, -0.18, this.pz, 3);
+          }
         }
       }
 
-      const gy = this.activeHouse ? this.activeHouse.floorY + 0.22 : this.getTerrainHeight(this.px, this.pz);
       this.playerGroup.position.set(this.px, gy + this.py, this.pz);
+      this.playerGroup.rotation.order = 'YXZ';
       this.playerGroup.rotation.y = -this.pYaw;
+      this.playerGroup.rotation.z = THREE.MathUtils.damp(
+        this.playerGroup.rotation.z,
+        this.isSwimming ? (ml > 0.08 ? -1.04 : -0.14) : 0,
+        10,
+        dt
+      );
 
-      const swing = ml > 0.05 ? Math.sin(this.pWalk) * 0.55 : 0;
-      this.playerParts.legL.rotation.z = swing;
-      this.playerParts.legR.rotation.z = -swing;
-      this.playerParts.armL.rotation.z = -swing * 0.85;
-      const attacking = this.touchFire || this.gpFire || this.keys.has('KeyG') || this.isAiming() || this.meleeSwingTimer > 0;
-      const meleeSwing = this.meleeSwingTimer > 0 ? Math.sin((this.meleeSwingTimer / 0.3) * Math.PI) * 1.15 : 0;
-      this.playerParts.armR.rotation.z = attacking
-        ? 1.42 + meleeSwing + this.recoilKick * 0.35
-        : swing * 0.85;
+      if (this.isSwimming) {
+        const stroke = Math.sin(this.pWalk + this.elapsed * 2.2);
+        this.playerParts.legL.rotation.z = stroke * 0.48;
+        this.playerParts.legR.rotation.z = -stroke * 0.48;
+        this.playerParts.armL.rotation.z = 1.1 + stroke * 1.15;
+        this.playerParts.armR.rotation.z = 1.1 - stroke * 1.15;
+      } else {
+        const swing = ml > 0.05 ? Math.sin(this.pWalk) * 0.55 : 0;
+        this.playerParts.legL.rotation.z = swing;
+        this.playerParts.legR.rotation.z = -swing;
+        this.playerParts.armL.rotation.z = -swing * 0.85;
+        const attacking = this.touchFire || this.gpFire || this.keys.has('KeyG') || this.isAiming() || this.meleeSwingTimer > 0;
+        const meleeSwing = this.meleeSwingTimer > 0 ? Math.sin((this.meleeSwingTimer / 0.3) * Math.PI) * 1.15 : 0;
+        this.playerParts.armR.rotation.z = attacking
+          ? 1.42 + meleeSwing + this.recoilKick * 0.35
+          : swing * 0.85;
+      }
     }
 
     // Reload timer, recoil & melee swing decay
@@ -9633,7 +10210,8 @@ export class CiudadMadera3D {
         this.fpsRig.visible = true;
         const walkBob = this.pWalk > 0 ? Math.sin(this.pWalk * 2) * 0.045 : 0;
         const walkSway = this.pWalk > 0 ? Math.cos(this.pWalk) * 0.018 : 0;
-        const eyeY = groundY + this.py + 2.38 + walkBob;
+        const rawEyeY = groundY + this.py + 2.38 + walkBob;
+        const eyeY = this.isSwimming ? Math.max(-0.08, rawEyeY) : rawEyeY;
         this.camera.position.set(this.px + shakeX, eyeY + shakeY, this.pz);
         const effPitch = THREE.MathUtils.clamp(this.camPitch - this.recoilPitch, -1.1, 1.1);
         this.camera.lookAt(
@@ -9721,8 +10299,28 @@ export class CiudadMadera3D {
         continue;
       }
 
+      if (a.kind === 'duck' || a.kind === 'fish') {
+        a.timer -= dt;
+        if (a.timer <= 0) {
+          a.timer = 2 + Math.random() * 4;
+          a.yaw = Math.hypot(a.x - a.homeX, a.z - a.homeZ) > 14 ? Math.atan2(a.homeZ - a.z, a.homeX - a.x) : a.yaw + (Math.random() - 0.5) * 1.8;
+        }
+        const nx = a.x + Math.cos(a.yaw) * a.speed * dt;
+        const nz = a.z + Math.sin(a.yaw) * a.speed * dt;
+        if (this.world.tt(Math.floor(nx / (T * SCALE)), Math.floor(nz / (T * SCALE))) === 6) {
+          a.x = nx;
+          a.z = nz;
+        } else {
+          a.yaw += Math.PI * 0.75;
+        }
+        const bob = a.kind === 'duck' ? Math.sin(this.elapsed * 3.4 + i) * 0.04 : Math.sin(this.elapsed * 4.2 + i) * 0.06;
+        a.group.position.set(a.x, (a.kind === 'duck' ? -0.34 : -0.78) + bob, a.z);
+        a.group.rotation.y = -a.yaw + (a.kind === 'fish' ? Math.sin(this.elapsed * 8 + i) * 0.14 : 0);
+        continue;
+      }
+
       const dPlayer = Math.hypot(this.px - a.x, this.pz - a.z);
-      if ((a.kind === 'deer' || a.kind === 'horse' || a.kind === 'dog') && dPlayer < (this.activeVeh ? 18 : 11)) {
+      if ((a.kind === 'deer' || a.kind === 'horse' || a.kind === 'dog' || a.kind === 'rabbit' || a.kind === 'coyote') && dPlayer < (this.activeVeh ? 18 : 11)) {
         a.fleeing = true;
         a.yaw = Math.atan2(a.z - this.pz, a.x - this.px);
       } else if (a.fleeing && dPlayer > 28) {
@@ -9742,7 +10340,7 @@ export class CiudadMadera3D {
       const sp = a.fleeing ? a.speed * 2.1 : a.speed * 0.65;
       const nx = a.x + Math.cos(a.yaw) * sp * dt;
       const nz = a.z + Math.sin(a.yaw) * sp * dt;
-      if (!this.isSolidAt3D(nx, nz, 0.55)) {
+      if (!this.isSolidAt3D(nx, nz, 0.55, true, true, false)) {
         a.x = nx;
         a.z = nz;
       } else {
@@ -9753,7 +10351,8 @@ export class CiudadMadera3D {
       for (let l = 0; l < a.legs.length; l++) {
         a.legs[l].rotation.z = l % 2 === 0 ? sw : -sw;
       }
-      a.group.position.set(a.x, this.getTerrainHeight(a.x, a.z), a.z);
+      const hop = a.kind === 'rabbit' ? Math.abs(Math.sin(a.walk * 1.4)) * 0.24 : 0;
+      a.group.position.set(a.x, this.getTerrainHeight(a.x, a.z) + hop, a.z);
       a.group.rotation.y = -a.yaw;
     }
   }
@@ -10004,6 +10603,14 @@ export class CiudadMadera3D {
       grenades: this.grenades,
       reloading: this.reloadTimer > 0,
       vehicleHp: this.activeVeh ? Math.round((this.activeVeh.hp / this.activeVeh.maxHp) * 100) : 100,
+      weather: this.weatherMode,
+      swimming: this.isSwimming,
+      waypoint: this.waypoint3D
+        ? {
+            label: this.waypoint3D.label,
+            distM: Math.round(Math.hypot(this.px - this.waypoint3D.x, this.pz - this.waypoint3D.z) * 1.8),
+          }
+        : null,
     };
     this.lastSnapshot = snapshot;
     this.onHud(snapshot);
@@ -10053,13 +10660,14 @@ export class CiudadMadera3D {
     dom.removeEventListener('pointerdown', this.onPointerDownBound);
     window.removeEventListener('pointermove', this.onPointerMoveBound);
     window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerCancelBound);
     dom.removeEventListener('wheel', this.onWheelBound);
     dom.removeEventListener('contextmenu', this.preventCtx);
     dom.removeEventListener('webglcontextlost', this.onContextLostBound);
     dom.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     this.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh || obj instanceof THREE.LineSegments) {
         obj.geometry.dispose();
         if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
         else obj.material.dispose();

@@ -244,7 +244,17 @@ export interface Npc {
 
 export interface Fauna {
   id: number;
-  kind: 'deer' | 'dog' | 'cat' | 'cow' | 'bull' | 'bird';
+  kind:
+    | 'deer'
+    | 'dog'
+    | 'cat'
+    | 'cow'
+    | 'bull'
+    | 'bird'
+    | 'duck'
+    | 'fish'
+    | 'rabbit'
+    | 'coyote';
   x: number;
   y: number;
   vx: number;
@@ -447,6 +457,7 @@ export interface HudSnapshot {
   stamina: number;
   inCover: boolean;
   crouching: boolean;
+  swimming: boolean;
   aiming: boolean;
   sniperMode: boolean;
   money: number;

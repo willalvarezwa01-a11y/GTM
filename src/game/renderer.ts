@@ -53,6 +53,7 @@ export interface RenderState {
     crouching: boolean;
     aiming: boolean;
     inCover: boolean;
+    swimming: boolean;
     sniperMode: boolean;
     inHome: boolean;
     insideBuildingId: number;
@@ -337,7 +338,7 @@ export class GameRenderer {
     // 10. Player (when on foot)
     if (!s.player.veh && !s.player.dead) {
       const p = s.player;
-      this.drawHuman(ctx, p.x, p.y, p.ang, p.walk, p.pc, p.pp, p.ph, p.skin, p.weaponId, p.crouching || p.inCover, false, p.flash);
+      this.drawHuman(ctx, p.x, p.y, p.ang, p.walk, p.pc, p.pp, p.ph, p.skin, p.weaponId, p.crouching || p.inCover, false, p.flash, p.swimming);
       if (p.muzzle > 0) {
         const mx = p.x + Math.cos(p.ang) * 11;
         const my = p.y + Math.sin(p.ang) * 11;
@@ -896,35 +897,61 @@ export class GameRenderer {
     weaponId: number,
     crouching: boolean,
     cuffed: boolean,
-    flash: number
+    flash: number,
+    swimming = false
   ) {
     ctx.save();
     ctx.translate(x, y);
-    // Ground contact shadow
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-    ctx.beginPath();
-    ctx.ellipse(1, 3, crouching ? 5.2 : 5.6, crouching ? 3.2 : 3.6, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (swimming) {
+      // Water ripples around swimmer
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.72)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 7.2 + Math.sin(walk * 4) * 1.1, 5.4 + Math.cos(walk * 4) * 0.9, ang, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      // Ground contact shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+      ctx.beginPath();
+      ctx.ellipse(1, 3, crouching ? 5.2 : 5.6, crouching ? 3.2 : 3.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.rotate(ang);
     const stride = Math.sin(walk * 10) * 2.2;
     const scale = crouching ? 0.88 : 1;
     ctx.scale(scale, scale);
 
-    // Legs
-    ctx.fillStyle = pants;
-    ctx.fillRect(-3 + stride * 0.6, -3.5, 3, 2.5);
-    ctx.fillRect(-3 - stride * 0.6, 1, 3, 2.5);
+    if (swimming) {
+      // Submerged shoulders + freestyle alternating swimming arms
+      const stroke = Math.sin(walk * 11) * 3.4;
+      ctx.fillStyle = 'rgba(14, 116, 144, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(-1, 0, 5.2, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = flash > 0 ? '#ffffff' : shirt;
+      ctx.fillRect(-2, -4.4, 4.5, 8.8);
+      ctx.fillStyle = skin;
+      ctx.fillRect(1 + stroke, -5.8, 4.2, 2.1);
+      ctx.fillRect(1 - stroke, 3.7, 4.2, 2.1);
+    } else {
+      // Legs
+      ctx.fillStyle = pants;
+      ctx.fillRect(-3 + stride * 0.6, -3.5, 3, 2.5);
+      ctx.fillRect(-3 - stride * 0.6, 1, 3, 2.5);
 
-    // Torso / Shoulders
-    ctx.fillStyle = flash > 0 ? '#ffffff' : shirt;
-    ctx.fillRect(-2.5, -5, 5.5, 10);
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-    ctx.lineWidth = 0.7;
-    ctx.strokeRect(-2.5, -5, 5.5, 10);
+      // Torso / Shoulders
+      ctx.fillStyle = flash > 0 ? '#ffffff' : shirt;
+      ctx.fillRect(-2.5, -5, 5.5, 10);
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = 0.7;
+      ctx.strokeRect(-2.5, -5, 5.5, 10);
+    }
 
     // Arms & weapon
-    if (cuffed) {
+    if (swimming) {
+      // Arms already drawn in freestyle stroke
+    } else if (cuffed) {
       ctx.fillStyle = skin;
       ctx.fillRect(-4.5, -2.5, 2.5, 5);
       ctx.fillStyle = '#c0c8d0';
@@ -1115,6 +1142,53 @@ export class GameRenderer {
       }
       ctx.fillStyle = a.kind === 'bull' ? '#241810' : '#d8cfc2';
       ctx.fillRect(5, -2.5, 4, 5);
+    } else if (a.kind === 'duck') {
+      ctx.strokeStyle = 'rgba(224,242,254,0.6)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.6, Math.PI * 0.65, Math.PI * 1.35);
+      ctx.stroke();
+      ctx.fillStyle = '#6b4f35';
+      ctx.beginPath();
+      ctx.ellipse(-0.5, 0, 3.6, 2.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1b5e3a';
+      ctx.beginPath();
+      ctx.arc(3.2, sway * 0.25, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(4.4, -0.7, 1.8, 1.4);
+    } else if (a.kind === 'fish') {
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.52)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 3.4, 1.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.65)';
+      ctx.beginPath();
+      ctx.moveTo(-3.2, 0);
+      ctx.lineTo(-5.2, -1.5 + sway * 0.5);
+      ctx.lineTo(-5.2, 1.5 + sway * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    } else if (a.kind === 'rabbit') {
+      ctx.fillStyle = '#a89f91';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 2.8, 1.9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f1f5f9';
+      ctx.beginPath();
+      ctx.arc(-2.7, 0, 1.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#8c8375';
+      ctx.fillRect(1.5, -1.6, 2.2, 1.1);
+      ctx.fillRect(1.5, 0.5, 2.2, 1.1);
+    } else if (a.kind === 'coyote') {
+      ctx.fillStyle = '#9b8164';
+      ctx.fillRect(-4.5, -2.2, 8.5, 4.4);
+      ctx.fillStyle = '#b49b7d';
+      ctx.fillRect(3.2, -1.7, 3.4, 3.4);
+      ctx.fillStyle = '#6b533b';
+      ctx.fillRect(-7, -0.9 + sway * 0.4, 3, 1.8);
     } else {
       ctx.fillStyle = a.kind === 'dog' ? '#b07b4f' : '#808891';
       ctx.fillRect(-3.5, -2, 7, 4);
@@ -1408,6 +1482,23 @@ export class GameRenderer {
           sh.k === 'car' ? '#f5b841' :
           sh.k === 'rancho' || sh.k === 'parcela' ? '#9be564' : '#e2e8f0';
         ctx.fillRect(sx - 3, sy - 3, 6, 6);
+      }
+
+      // Geographic labels (rivers, dams, valleys, sierra landmarks)
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const lbl of s.world.placeLabels) {
+        const lx = toX(lbl.x);
+        const ly = toY(lbl.y);
+        if (lx < 16 || lx > w - 16 || ly < 10 || ly > h - 10) continue;
+        ctx.lineWidth = 2.6;
+        ctx.strokeStyle = 'rgba(8, 12, 16, 0.88)';
+        ctx.strokeText(lbl.label, lx, ly);
+        ctx.fillStyle = lbl.label.includes('Río') || lbl.label.includes('Arroyo') || lbl.label.includes('Presa') || lbl.label.includes('Presón') || lbl.label.includes('Ojitos')
+          ? '#7dd3fc'
+          : '#f8fafc';
+        ctx.fillText(lbl.label, lx, ly);
       }
 
       // Active job
