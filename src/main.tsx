@@ -11,15 +11,38 @@ const isNativeCapacitor =
   );
 
 if (!isNativeCapacitor && 'serviceWorker' in navigator) {
-  try {
-    registerSW({
-      immediate: true,
-      onRegisterError: () => {
-        // Ignore SW registration errors inside restricted preview iframes
-      },
-    });
-  } catch {
-    // Ignore synchronous SW registration errors
+  if (import.meta.env.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        for (const r of regs) {
+          r.unregister().catch(() => {});
+        }
+      })
+      .catch(() => {});
+    if ('caches' in window) {
+      caches
+        .keys()
+        .then((keys) => {
+          for (const k of keys) {
+            if (k.includes('workbox') || k.includes('precache') || k.includes('fonts-cache')) {
+              caches.delete(k).catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  } else {
+    try {
+      registerSW({
+        immediate: true,
+        onRegisterError: () => {
+          // Ignore SW registration errors inside restricted preview iframes
+        },
+      });
+    } catch {
+      // Ignore synchronous SW registration errors
+    }
   }
 }
 

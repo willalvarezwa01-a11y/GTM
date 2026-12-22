@@ -95,10 +95,45 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
+      // Neutralize stale dev SW registrations from earlier sessions (dev server only;
+      // production PWA build & offline caching remain fully enabled).
+      {
+        name: 'neutralize-stale-dev-sw',
+        apply: 'serve',
+        enforce: 'pre',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const url = req.url ?? '';
+            if (url.startsWith('/@vite-plugin-pwa/pwa-entry-point-loaded')) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end('export default function registerDevSW() {}\n');
+              return;
+            }
+            if (url.startsWith('/dev-sw.js')) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/javascript');
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(
+                `self.addEventListener('install', () => self.skipWaiting());\n` +
+                  `self.addEventListener('activate', (event) => {\n` +
+                  `  event.waitUntil(\n` +
+                  `    caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))\n` +
+                  `      .then(() => self.registration.unregister())\n` +
+                  `  );\n` +
+                  `});\n`
+              );
+              return;
+            }
+            next();
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
