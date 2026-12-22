@@ -16,6 +16,7 @@ import {
   WH,
   WW,
 } from './data';
+import { FreeRoamMissionDef, recordMissionCompletion } from './freeRoam';
 import { BuildingInterior, buildBuildingInterior, getTrafficLightPhase } from './interiors';
 import { STORY_PROTAGONISTS, StoryChapter, StoryProtagonistId } from './story';
 import { Faction, WeatherKind } from './types';
@@ -109,6 +110,7 @@ export interface Hud3DSnapshot {
   vehicleHp: number;
   vehicleFuel: number;
   vehicleGear: string;
+  vehicleTrans: 'auto' | 'manual';
   activeEvent: string | null;
   nearbyHQ: 'pol' | 'mil' | null;
   hqMenuOpen: 'pol' | 'mil' | null;
@@ -117,8 +119,11 @@ export interface Hud3DSnapshot {
     title: string;
     desc: string;
     distM: number;
-    kind: 'pol' | 'mil' | 'story';
+    kind: 'pol' | 'mil' | 'story' | 'freeroam';
     remainingHostiles?: number;
+    step?: string;
+    timer?: number;
+    reward?: number;
   } | null;
   storyActive: boolean;
   storyProtagonistId: StoryProtagonistId | null;
@@ -925,7 +930,7 @@ export class CiudadMadera3D {
     id: string;
     title: string;
     desc: string;
-    kind: 'pol' | 'mil' | 'story';
+    kind: 'pol' | 'mil' | 'story' | 'freeroam';
     objKind: 'go' | 'inspect' | 'clear';
     tx: number;
     tz: number;
@@ -933,6 +938,13 @@ export class CiudadMadera3D {
     targetActors: EnemyActor3D[];
     beacon: THREE.Group;
     chapter?: StoryChapter;
+    missionType?: FreeRoamMissionDef['type'];
+    checkpoints?: FreeRoamMissionDef['checkpoints'];
+    stepIndex?: number;
+    checkpointBonus?: number;
+    timer?: number;
+    elapsed?: number;
+    beaconColor?: number;
   } | null = null;
   private storyMode = false;
   private storyProtagonistId: StoryProtagonistId | null = null;
@@ -1036,6 +1048,10 @@ export class CiudadMadera3D {
   private touchBrake = false;
   private touchFire = false;
   private touchJump = false;
+  private pedalGas = false;
+  private pedalBrake = false;
+  private vehTrans: 'auto' | 'manual' = 'auto';
+  private vehGear = 0;
   private gpMoveX = 0;
   private gpMoveY = 0;
   private gpLookX = 0;
@@ -1996,6 +2012,37 @@ export class CiudadMadera3D {
   public setTouchJump(on: boolean) {
     this.touchJump = on;
   }
+  public setPedalGas(on: boolean) {
+    this.pedalGas = on;
+  }
+  public setPedalBrake(on: boolean) {
+    this.pedalBrake = on;
+  }
+  public toggleTransmission() {
+    this.vehTrans = this.vehTrans === 'auto' ? 'manual' : 'auto';
+    if (this.vehTrans === 'manual' && this.activeVeh) {
+      const lbl = this.computeVehicleGear(this.activeVeh.speed, 'auto');
+      this.vehGear = lbl === 'R' ? -1 : lbl === 'N' ? 0 : Number(lbl) || 1;
+    }
+    this.showToast(
+      this.vehTrans === 'auto' ? 'Transmisión: Automática' : 'Transmisión: Manual'
+    );
+    this.pushHud();
+  }
+  public shiftGear(dir: number) {
+    this.vehTrans = 'manual';
+    this.vehGear = THREE.MathUtils.clamp(this.vehGear + dir, -1, 5);
+    const label = this.vehGear === -1 ? 'R' : this.vehGear === 0 ? 'N' : String(this.vehGear);
+    this.showToast(`Cambio: ${label}`);
+    this.pushHud();
+  }
+  public setGear(gear: number) {
+    this.vehTrans = 'manual';
+    this.vehGear = THREE.MathUtils.clamp(Math.round(gear), -1, 5);
+    const label = this.vehGear === -1 ? 'R' : this.vehGear === 0 ? 'N' : String(this.vehGear);
+    this.showToast(`Cambio: ${label}`);
+    this.pushHud();
+  }
   public triggerXboxX() {
     if (this.activeVeh) {
       this.toggleLights();
@@ -2322,6 +2369,8 @@ export class CiudadMadera3D {
   public toggleVehicle() {
     if (this.activeVeh) {
       const prev = this.activeVeh;
+      this.pedalGas = false;
+      this.pedalBrake = false;
       // Restore static dashboard texture and hide player driver mesh
       if (prev.dashMesh && prev.dashStaticMat) prev.dashMesh.material = prev.dashStaticMat;
       if (prev.playerDriverGroup) prev.playerDriverGroup.visible = false;
@@ -3774,9 +3823,128 @@ export class CiudadMadera3D {
     this.pushHud();
   }
 
+  public startFreeRoamMission(def: FreeRoamMissionDef) {
+    if (this.activeHouse) this.exitCurrentHouse();
+    this.clearActiveMission3D();
+
+    if (def.teleportStart) {
+      if (this.activeVeh) this.toggleVehicle();
+      const sx = (def.startTile.tx + 0.5) * T * SCALE;
+      const sz = (def.startTile.ty + 0.5) * T * SCALE;
+      const clearStart = this.findClearSpotNear(sx, sz, 2.2, 2.2, 12) || { x: sx, z: sz };
+      this.px = clearStart.x;
+      this.pz = clearStart.z;
+      this.py = 0;
+      this.vy = 0;
+      this.playerGroup.position.set(this.px, this.getTerrainHeight(this.px, this.pz), this.pz);
+    }
+
+    if (def.spawnVehicle) {
+      const vs = this.findClearSpotNear(this.px + 5.0, this.pz + 2.5, 2.4, 4.0, 14) || {
+        x: this.px + 5.0,
+        z: this.pz + 2.5,
+      };
+      const vLen = def.spawnVehicle === 'pickup' || def.spawnVehicle === 'suv' ? 26 : 23;
+      const iv: InitVehicle3D = {
+        id: 9200 + Math.floor(Math.random() * 450),
+        kind: def.spawnVehicle,
+        x: vs.x / SCALE,
+        y: vs.z / SCALE,
+        a: 0,
+        c: def.color,
+        len: vLen,
+        wid: 14,
+        label: def.spawnVehicle === 'sport' ? 'Deportivo GT' : def.spawnVehicle === 'taxi' ? 'Taxi Madera' : def.spawnVehicle === 'suv' ? 'SUV Sierra' : 'Pickup 4x4',
+        isTraffic: false,
+      };
+      const veh = this.buildVehicleActor(iv, false);
+      this.vehicles.push(veh);
+      this.scene.add(veh.group);
+    }
+
+    const first = def.checkpoints[0];
+    const txRaw = (first.tx + 0.5) * T * SCALE;
+    const tzRaw = (first.ty + 0.5) * T * SCALE;
+    const spot = this.findClearSpotNear(txRaw, tzRaw, 2.2, 2.2, 12) || { x: txRaw, z: tzRaw };
+    const targetActors: EnemyActor3D[] = [];
+    if (def.type === 'combat') {
+      const count = def.enemyCount ?? 3;
+      for (let i = 0; i < count; i++) {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2;
+        const e = this.spawnEnemyActor3D({
+          id: this.nextActorId++,
+          name: def.enemyLabel || 'Integrante armado',
+          faction: 'bandit',
+          x: (spot.x + Math.cos(ang) * 5.2) / SCALE,
+          y: (spot.z + Math.sin(ang) * 5.2) / SCALE,
+          shirt: '#991b1b',
+          pants: '#1f2937',
+          hat: 'gorra',
+          hp: 75,
+          maxHp: 75,
+          ally: false,
+        });
+        targetActors.push(e);
+      }
+    }
+
+    const beaconColor = parseInt(def.color.replace('#', ''), 16) || 0xf5b841;
+    const beacon = this.createMissionBeacon3D(spot.x, spot.z, beaconColor);
+    this.activeMission = {
+      id: `fr_${def.id}_${Date.now()}`,
+      title: def.title,
+      desc: def.checkpoints.length > 1 ? `Siguiente: ${first.label}` : def.desc,
+      kind: 'freeroam',
+      objKind: def.type === 'combat' ? 'clear' : 'go',
+      tx: spot.x,
+      tz: spot.z,
+      reward: def.reward,
+      targetActors,
+      beacon,
+      missionType: def.type,
+      checkpoints: def.checkpoints,
+      stepIndex: 0,
+      checkpointBonus: def.checkpointBonus,
+      timer: def.timerSec,
+      elapsed: 0,
+      beaconColor,
+    };
+    this.showToast(`¡En marcha! ${def.title}`);
+    this.pushHud();
+  }
+
+  public cancelActiveMission() {
+    if (!this.activeMission) return;
+    this.clearActiveMission3D();
+    this.showToast('Actividad cancelada');
+    this.pushHud();
+  }
+
+  public grantFreeRoamReward(amount: number, reason: string) {
+    if (amount >= 0) {
+      this.money += amount;
+      this.showToast(`${reason} (+$${amount})`);
+    } else {
+      const spend = Math.min(this.money, Math.abs(amount));
+      this.money -= spend;
+      this.showToast(`${reason} (-$${spend})`);
+    }
+    this.pushHud();
+  }
+
   private updateActiveMission3D(dt: number) {
     const m = this.activeMission;
     if (!m) return;
+    m.elapsed = (m.elapsed ?? 0) + dt;
+    if (typeof m.timer === 'number') {
+      m.timer -= dt;
+      if (m.timer <= 0) {
+        this.clearActiveMission3D();
+        this.showToast('Se agotó el tiempo de la misión');
+        this.pushHud();
+        return;
+      }
+    }
     const halo = m.beacon.children[2];
     if (halo) {
       halo.rotation.y += dt * 2.4;
@@ -3785,7 +3953,30 @@ export class CiudadMadera3D {
     const d = Math.hypot(this.px - m.tx, this.pz - m.tz);
     let completed = false;
     if (m.objKind === 'go' || m.objKind === 'inspect') {
-      if (d < 8.5) completed = true;
+      const hitDist = m.missionType === 'race' || m.missionType === 'tour' || m.missionType === 'taxi' || m.missionType === 'delivery' ? 12 : 8.5;
+      if (d < hitDist) {
+        if (m.checkpoints && m.checkpoints.length > 1) {
+          const nextIdx = (m.stepIndex ?? 0) + 1;
+          if (nextIdx < m.checkpoints.length) {
+            m.stepIndex = nextIdx;
+            const cp = m.checkpoints[nextIdx];
+            const txRaw = (cp.tx + 0.5) * T * SCALE;
+            const tzRaw = (cp.ty + 0.5) * T * SCALE;
+            const nextSpot = this.findClearSpotNear(txRaw, tzRaw, 2.2, 2.2, 12) || { x: txRaw, z: tzRaw };
+            m.tx = nextSpot.x;
+            m.tz = nextSpot.z;
+            m.desc = `Siguiente: ${cp.label}`;
+            m.beacon.position.set(m.tx, this.getTerrainHeight(m.tx, m.tz), m.tz);
+            if (m.checkpointBonus && m.checkpointBonus > 0) {
+              this.money += m.checkpointBonus;
+            }
+            this.showToast(`Punto ${nextIdx}/${m.checkpoints.length}: ${cp.label}`);
+            this.pushHud();
+            return;
+          }
+        }
+        completed = true;
+      }
     } else if (m.objKind === 'clear') {
       const remaining = m.targetActors.filter((a) => !a.dead && !a.cuffed).length;
       if (remaining === 0) completed = true;
@@ -3796,6 +3987,9 @@ export class CiudadMadera3D {
     const kind = m.kind;
     const reward = m.reward;
     const title = m.title;
+    const mType = m.missionType;
+    const elapsed = m.elapsed;
+    const cpCount = m.checkpoints?.length ?? 1;
     this.clearActiveMission3D();
     if (kind === 'story' && chapter) {
       this.showToast(`Capítulo completado: ${chapter.title}`);
@@ -3803,7 +3997,10 @@ export class CiudadMadera3D {
       this.onStoryCompleteCb?.(chapter);
     } else {
       this.money += reward;
-      this.showToast(`Misión cumplida: ${title} (+$${reward})`);
+      if (kind === 'freeroam' && mType) {
+        recordMissionCompletion(mType, reward, elapsed, cpCount);
+      }
+      this.showToast(`¡Completado! ${title} (+$${reward})`);
       this.pushHud();
     }
   }
@@ -4319,6 +4516,12 @@ export class CiudadMadera3D {
       else this.callBackup('mil');
     } else if (e.code === 'KeyC') {
       this.setCameraPreset(this.cameraPreset === 'free' ? 'chase' : 'free');
+    } else if (e.code === 'KeyT' && this.activeVeh) {
+      this.toggleTransmission();
+    } else if (e.code === 'BracketRight' && this.activeVeh) {
+      this.shiftGear(1);
+    } else if (e.code === 'BracketLeft' && this.activeVeh) {
+      this.shiftGear(-1);
     } else if (e.code === 'KeyV') {
       const order: CameraPreset3D[] = ['chase', 'wide', 'aerial', 'first', 'free'];
       const next = order[(order.indexOf(this.cameraPreset) + 1) % order.length];
@@ -9147,14 +9350,48 @@ export class CiudadMadera3D {
 
       if (!v.dead && v.fuel > 0) {
         const maxS = sprint ? v.maxSpeed * 1.32 : v.maxSpeed;
-        if (fwd > 0.08) v.speed = Math.min(maxS, v.speed + 24 * fwd * (sprint ? 1.4 : 1) * dt);
-        else if (fwd < -0.08) v.speed = Math.max(-13, v.speed + 28 * fwd * dt);
-        else v.speed *= Math.exp(-2.1 * dt);
+        let driveFwd = fwd;
+        let pedalStop = false;
+        if (this.vehTrans === 'auto') {
+          if (this.pedalGas && !this.pedalBrake) driveFwd = Math.max(driveFwd, 1);
+          else if (this.pedalBrake && !this.pedalGas) driveFwd = Math.min(driveFwd, -1);
+          if (driveFwd > 0.08) v.speed = Math.min(maxS, v.speed + 24 * driveFwd * (sprint ? 1.4 : 1) * dt);
+          else if (driveFwd < -0.08) v.speed = Math.max(-13, v.speed + 28 * driveFwd * dt);
+          else v.speed *= Math.exp(-2.1 * dt);
+        } else {
+          if (this.pedalGas && !this.pedalBrake) driveFwd = 1;
+          else if (this.pedalBrake) {
+            pedalStop = true;
+            driveFwd = 0;
+          }
+          const ratios = [0, 0.25, 0.45, 0.65, 0.84, 1.0];
+          if (pedalStop) {
+            v.speed *= Math.exp(-6.0 * dt);
+            if (Math.abs(v.speed) < 0.25) v.speed = 0;
+          } else if (driveFwd > 0.08) {
+            if (this.vehGear === -1) {
+              v.speed = Math.max(-14, v.speed - 24 * driveFwd * dt);
+            } else if (this.vehGear === 0) {
+              v.speed *= Math.exp(-2.1 * dt);
+            } else {
+              const gearCap = maxS * (ratios[this.vehGear] ?? 1);
+              if (v.speed < gearCap) {
+                v.speed = Math.min(gearCap, v.speed + 24 * driveFwd * (sprint ? 1.4 : 1) * dt);
+              } else {
+                v.speed *= Math.exp(-1.8 * dt);
+              }
+            }
+          } else if (driveFwd < -0.08) {
+            v.speed = Math.max(-13, v.speed + 28 * driveFwd * dt);
+          } else {
+            v.speed *= Math.exp(-2.1 * dt);
+          }
+        }
         v.speed -= slope * 14 * dt;
         if (brakeOrJump) v.speed *= Math.exp(-6.5 * dt);
 
         // Realistic fuel consumption (faster when boosting or climbing hills)
-        const burnRate = (Math.abs(fwd) > 0.1 ? (sprint ? 0.85 : 0.46) : 0.03) * (1 + Math.max(0, slope) * 1.2);
+        const burnRate = (Math.abs(driveFwd) > 0.1 ? (sprint ? 0.85 : 0.46) : 0.03) * (1 + Math.max(0, slope) * 1.2);
         v.fuel = Math.max(0, v.fuel - burnRate * dt);
         if (v.fuel <= 0.01) {
           this.showToast('¡Sin gasolina! Busca una gasolinera');
@@ -10270,7 +10507,12 @@ export class CiudadMadera3D {
     }
   }
 
-  private computeVehicleGear(speed: number): string {
+  private computeVehicleGear(speed: number, mode: 'auto' | 'manual' = this.vehTrans): string {
+    if (mode === 'manual') {
+      if (this.vehGear === -1) return 'R';
+      if (this.vehGear === 0) return 'N';
+      return String(THREE.MathUtils.clamp(this.vehGear, 1, 5));
+    }
     const kmh = Math.abs(speed) * 3.6;
     if (speed < -0.5) return 'R';
     if (kmh < 2) return 'N';
@@ -10547,6 +10789,7 @@ export class CiudadMadera3D {
       speedKmh: this.activeVeh ? Math.round(Math.abs(this.activeVeh.speed) * 3.6) : 0,
       vehicleFuel: this.activeVeh ? Math.round((this.activeVeh.fuel / this.activeVeh.maxFuel) * 100) : 100,
       vehicleGear: this.activeVeh ? this.computeVehicleGear(this.activeVeh.speed) : 'N',
+      vehicleTrans: this.vehTrans,
       activeEvent: this.activeEventText,
       nearbyHQ: this.getNearbyHQ(),
       hqMenuOpen: this.hqMenuOpen,
@@ -10561,6 +10804,15 @@ export class CiudadMadera3D {
               this.activeMission.objKind === 'clear'
                 ? this.activeMission.targetActors.filter((a) => !a.dead && !a.cuffed).length
                 : undefined,
+            step:
+              this.activeMission.checkpoints && this.activeMission.checkpoints.length > 1
+                ? `${(this.activeMission.stepIndex ?? 0) + 1}/${this.activeMission.checkpoints.length}`
+                : undefined,
+            timer:
+              typeof this.activeMission.timer === 'number'
+                ? Math.max(0, Math.ceil(this.activeMission.timer))
+                : undefined,
+            reward: this.activeMission.reward > 0 ? this.activeMission.reward : undefined,
           }
         : null,
       storyActive: this.storyMode,

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { FullMapModal } from './components/FullMapModal';
+import { FreeRoamHubModal } from './components/FreeRoamHubModal';
 import { Engine3DInitData, Game3DView, Sync3DResult } from './components/Game3DView';
 import { GameHud, StoryHudState } from './components/GameHud';
 import { GamePanelModal } from './components/GamePanelModal';
+import { LayoutEditorOverlay } from './components/LayoutEditorOverlay';
 import {
   LayoutConfig,
   LayoutSettingsModal,
@@ -14,6 +16,8 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { StoryCompleteModal, StoryModeHubModal } from './components/StoryModeModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
+import { UpdateModal } from './components/UpdateModal';
+import { applyLayoutThemeToRoot, LayoutViewMode } from './game/layout';
 import { GameEngine } from './game/engine';
 import {
   loadStorySave,
@@ -37,6 +41,9 @@ export default function App() {
   const [init3D, setInit3D] = useState<Engine3DInitData | null>(null);
   const [layout, setLayout] = useState<LayoutConfig>(() => loadLayoutConfig());
   const [layoutOpen, setLayoutOpen] = useState(false);
+  const [layoutEditorMode, setLayoutEditorMode] = useState<LayoutViewMode | null>(null);
+  const [freeRoamOpen, setFreeRoamOpen] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const [storySave, setStorySave] = useState<StorySaveData>(() => loadStorySave());
@@ -54,6 +61,10 @@ export default function App() {
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
+
+  useEffect(() => {
+    applyLayoutThemeToRoot(layout);
+  }, [layout]);
 
   const updateLayout = (next: LayoutConfig) => {
     setLayout(next);
@@ -88,7 +99,17 @@ export default function App() {
       },
       onCloseAllOverlays: () => {
         setFullMapOpen(false);
+        setFreeRoamOpen(false);
+        setUpdateOpen(false);
         setPanel(null);
+      },
+      onOpenFreeRoam: () => {
+        setFreeRoamOpen(true);
+        engine.setPanelOpen(true);
+      },
+      onOpenUpdate: () => {
+        setUpdateOpen(true);
+        engine.setPanelOpen(true);
       },
     });
     engineRef.current = engine;
@@ -112,7 +133,12 @@ export default function App() {
     if (viewMode !== '3d') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== 'Escape') return;
-      if (layoutOpen) {
+      if (layoutEditorMode) {
+        setLayoutEditorMode(null);
+      } else if (updateOpen) {
+        setUpdateOpen(false);
+        engineRef.current?.setPanelOpen(false);
+      } else if (layoutOpen) {
         setLayoutOpen(false);
       } else if (fullMapOpen) {
         setFullMapOpen(false);
@@ -123,7 +149,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewMode, layoutOpen, fullMapOpen, panel]);
+  }, [viewMode, layoutEditorMode, updateOpen, layoutOpen, fullMapOpen, panel]);
 
   const handleStoryChapterComplete = useCallback((ch: StoryChapter) => {
     setStorySave((prev) => {
@@ -317,13 +343,16 @@ export default function App() {
     hud?.mode === 'playing' &&
     !panel &&
     !fullMapOpen &&
+    !freeRoamOpen &&
+    !updateOpen &&
     !layoutOpen &&
+    !layoutEditorMode &&
     !storyHubOpen &&
     !completedStoryChapter &&
     (layout.touchMode === 'always' || (layout.touchMode === 'auto' && isTouchDevice));
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#0b1014]">
+    <div className="relative w-screen h-dvh overflow-hidden bg-[#0b1014]">
       <canvas
         ref={canvasRef}
         className="block w-full h-full pixel-canvas cursor-crosshair"
@@ -351,6 +380,7 @@ export default function App() {
             enter3DMode(false);
           }}
           onOpenStoryMode={() => setStoryHubOpen(true)}
+          onOpenUpdates={() => setUpdateOpen(true)}
         />
       )}
 
@@ -364,6 +394,10 @@ export default function App() {
           storySession={storyHudState}
           onToggleFullscreen={toggleFullscreen}
           onOpenLayout={() => setLayoutOpen(true)}
+          onOpenFreeRoam={() => {
+            setFreeRoamOpen(true);
+            engineRef.current?.setPanelOpen(true);
+          }}
           onAction={handleHudAction}
         />
       )}
@@ -371,12 +405,26 @@ export default function App() {
       {showTouch && engineRef.current && (
         <TouchControls
           inVehicle={Boolean(hud?.veh)}
+          isEmergencyVehicle={Boolean(hud?.veh?.isEmergency)}
           aiming={Boolean(hud?.aiming)}
           hasPrompt={Boolean(hud?.prompt)}
+          hasArrest={Boolean(hud?.arrestTarget)}
+          arrestCuffed={Boolean(hud?.arrestTarget?.cuffed)}
+          gear={
+            hud?.veh
+              ? hud.veh.gear === -1
+                ? 'R'
+                : hud.veh.gear === 0
+                  ? 'N'
+                  : String(hud.veh.gear)
+              : 'N'
+          }
+          trans={hud?.veh?.trans ?? 'auto'}
           layout={layout}
           onInput={(move, fire, brake, aim, sprint) =>
             engineRef.current?.setTouchInput(move, fire, brake, aim, sprint)
           }
+          onPedal={(gas, brake) => engineRef.current?.setPedalInput(gas, brake)}
           onAction={handleHudAction}
         />
       )}
@@ -387,6 +435,7 @@ export default function App() {
           initData={init3D}
           audio={engineRef.current.getAudio()}
           layout={layout}
+          layoutEditorOpen={Boolean(layoutEditorMode)}
           isTouchDevice={isTouchDevice}
           isFullscreen={isFullscreen}
           unreadSocial={hud?.unreadSocial ?? 0}
@@ -404,10 +453,29 @@ export default function App() {
       {layoutOpen && (
         <LayoutSettingsModal
           layout={layout}
+          currentMode={viewMode}
           isFullscreen={isFullscreen}
           onChange={updateLayout}
+          onOpenEditor={(mode) => {
+            setLayoutOpen(false);
+            setLayoutEditorMode(mode);
+          }}
           onToggleFullscreen={toggleFullscreen}
+          onOpenUpdates={() => {
+            setLayoutOpen(false);
+            setUpdateOpen(true);
+            engineRef.current?.setPanelOpen(true);
+          }}
           onClose={() => setLayoutOpen(false)}
+        />
+      )}
+
+      {layoutEditorMode && (
+        <LayoutEditorOverlay
+          layout={layout}
+          initialMode={layoutEditorMode}
+          onChange={updateLayout}
+          onClose={() => setLayoutEditorMode(null)}
         />
       )}
 
@@ -418,6 +486,41 @@ export default function App() {
           engine={engineRef.current}
           hasWaypoint={Boolean(hud?.waypoint)}
           onClose={closeFullMap}
+        />
+      )}
+
+      {freeRoamOpen && viewMode === '2d' && engineRef.current && (
+        <FreeRoamHubModal
+          mode="2d"
+          money={hud?.money ?? 0}
+          activeMissionTitle={hud?.job?.title ?? null}
+          activeMissionStep={hud?.job?.step ?? null}
+          activeMissionTimer={hud?.job?.timer ?? null}
+          onStartMission={(def) => {
+            engineRef.current?.setPanelOpen(false);
+            engineRef.current?.startFreeRoamMission(def);
+          }}
+          onCancelMission={() => engineRef.current?.cancelActiveJob()}
+          onTeleport={(tx, ty, label) => {
+            engineRef.current?.setPanelOpen(false);
+            engineRef.current?.teleportToTile(tx, ty, label);
+          }}
+          onGrantMoney={(amt, reason) =>
+            engineRef.current?.grantFreeRoamReward(amt, reason)
+          }
+          onClose={() => {
+            setFreeRoamOpen(false);
+            engineRef.current?.setPanelOpen(false);
+          }}
+        />
+      )}
+
+      {updateOpen && (
+        <UpdateModal
+          onClose={() => {
+            setUpdateOpen(false);
+            engineRef.current?.setPanelOpen(false);
+          }}
         />
       )}
 

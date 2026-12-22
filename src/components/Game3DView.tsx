@@ -35,6 +35,7 @@ import {
   Sunrise,
   Sunset,
   Target,
+  Trophy,
   Users,
   Video,
   X,
@@ -58,7 +59,11 @@ import {
   TimePreset3D,
 } from '../game/world3d';
 import { WorldData } from '../game/worldGen';
-import { LayoutConfig } from './LayoutSettingsModal';
+import { getElementLayout, LayoutConfig, placedStyle } from '../game/layout';
+import { fastTapProps } from './fastTap';
+import { FreeRoamHubModal } from './FreeRoamHubModal';
+import { SteeringWheelControl } from './SteeringWheelControl';
+import { GearShifterControl, PedalsControl } from './VehicleDriveControls';
 
 export interface Engine3DInitData {
   playerX: number;
@@ -119,6 +124,7 @@ interface Game3DViewProps {
   initData: Engine3DInitData;
   audio?: GameAudio;
   layout: LayoutConfig;
+  layoutEditorOpen?: boolean;
   isTouchDevice: boolean;
   isFullscreen: boolean;
   unreadSocial?: number;
@@ -158,6 +164,7 @@ export function Game3DView({
   initData,
   audio,
   layout,
+  layoutEditorOpen = false,
   isTouchDevice,
   isFullscreen,
   unreadSocial = 0,
@@ -191,8 +198,8 @@ export function Game3DView({
   const [bPressed, setBPressed] = useState(false);
   const [aPressed, setAPressed] = useState(false);
 
-  const lookPtrRef = useRef<number | null>(null);
-  const lookLastRef = useRef({ x: 0, y: 0 });
+  const lookPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchDistRef = useRef<number | null>(null);
 
   const [hud, setHud] = useState<Hud3DSnapshot>({
     zone: 'Ciudad Madera',
@@ -239,6 +246,7 @@ export function Game3DView({
     vehicleHp: 100,
     vehicleFuel: 100,
     vehicleGear: 'N',
+    vehicleTrans: 'auto',
     activeEvent: null,
     nearbyHQ: null,
     hqMenuOpen: null,
@@ -252,6 +260,7 @@ export function Game3DView({
     waypoint: null,
   });
   const [dockOpen, setDockOpen] = useState(false);
+  const [freeRoamOpen, setFreeRoamOpen] = useState(false);
   const [radioState, setRadioState] = useState(() => ({
     name: audio?.getStationName() ?? 'Apagada',
     playing: audio?.isPlaying() ?? false,
@@ -284,7 +293,8 @@ export function Game3DView({
   };
 
   const showTouch =
-    layout.touchMode === 'always' || (layout.touchMode === 'auto' && isTouchDevice);
+    !layoutEditorOpen &&
+    (layout.touchMode === 'always' || (layout.touchMode === 'auto' && isTouchDevice));
 
   const buildSyncResult = (): Sync3DResult =>
     simRef.current
@@ -402,11 +412,12 @@ export function Game3DView({
     simRef.current?.setTouchMove(0, 0);
   };
 
-  useEffect(() => {
-    // Reset driving/foot pointer inputs cleanly whenever entering/exiting a vehicle
+  const releaseAllTouch = () => {
     stickPtrRef.current = null;
     bPtrRef.current = null;
     aPtrRef.current = null;
+    lookPointersRef.current.clear();
+    pinchDistRef.current = null;
     setKnob({ x: 0, y: 0 });
     setBPressed(false);
     setAPressed(false);
@@ -416,12 +427,67 @@ export function Game3DView({
     simRef.current?.setTouchJump(false);
     simRef.current?.setTouchSprint(false);
     simRef.current?.setTouchFire(false);
+    simRef.current?.setPedalGas(false);
+    simRef.current?.setPedalBrake(false);
+  };
+
+  useEffect(() => {
+    // Reset driving/foot pointer inputs cleanly whenever entering/exiting a vehicle
+    releaseAllTouch();
   }, [hud.inVehicle]);
 
-  const ctrlScaleStyle = {
-    transform: `scale(${layout.controlScale})`,
-    opacity: layout.controlOpacity,
+  useEffect(() => {
+    const onVis = () => {
+      if (document.hidden) releaseAllTouch();
+    };
+    window.addEventListener('blur', releaseAllTouch);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('blur', releaseAllTouch);
+      document.removeEventListener('visibilitychange', onVis);
+      releaseAllTouch();
+    };
+  }, []);
+
+  const releaseB = (pointerId?: number) => {
+    if (pointerId !== undefined && bPtrRef.current !== pointerId) return;
+    bPtrRef.current = null;
+    setBPressed(false);
+    simRef.current?.setTouchBrake(false);
+    simRef.current?.setTouchFire(false);
   };
+
+  const releaseA = (pointerId?: number) => {
+    if (pointerId !== undefined && aPtrRef.current !== pointerId) return;
+    aPtrRef.current = null;
+    setAPressed(false);
+    simRef.current?.setTouchSprint(false);
+    simRef.current?.setTouchJump(false);
+  };
+
+  const fastTap = (key: string, fn: () => void) => fastTapProps(`g3d-${key}`, fn);
+
+  const globalScale = layout.controlScale ?? 1;
+  const globalOpacity = layout.controlOpacity ?? 0.9;
+
+  const hs = layout.hudScale;
+  const ho = layout.hudOpacity;
+
+  const infoPos = getElementLayout(layout, '3d', 'info');
+  const moneyPos = getElementLayout(layout, '3d', 'money');
+  const vitalsPos = getElementLayout(layout, '3d', 'vitals');
+  const radarPos = getElementLayout(layout, '3d', 'radar');
+  const topActionsPos = getElementLayout(layout, '3d', 'topActions');
+  const missionToastPos = getElementLayout(layout, '3d', 'missionToast');
+  const contextBannerPos = getElementLayout(layout, '3d', 'contextBanner');
+  const crosshairPos = getElementLayout(layout, '3d', 'crosshair');
+  const dockPos = getElementLayout(layout, '3d', 'dock');
+  const readoutPos = getElementLayout(layout, '3d', 'statusReadout');
+  const leftPos = getElementLayout(layout, '3d', 'leftControl');
+  const rightPos = getElementLayout(layout, '3d', 'rightControl');
+  const vehActPos = getElementLayout(layout, '3d', 'vehicleActions');
+  const shifterPos = getElementLayout(layout, '3d', 'shifter');
+  const pedalsPos = getElementLayout(layout, '3d', 'pedals');
 
   const radarClass =
     layout.radarSize === 'sm'
@@ -430,77 +496,117 @@ export function Game3DView({
         ? 'w-[156px] h-[114px] sm:w-[188px] sm:h-[138px]'
         : 'w-[126px] h-[92px] sm:w-[152px] sm:h-[112px]';
 
+  const onLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    lookPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (lookPointersRef.current.size === 2) {
+      const pts = Array.from(lookPointersRef.current.values());
+      pinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    }
+  };
+
+  const onLookMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const map = lookPointersRef.current;
+    const prev = map.get(e.pointerId);
+    if (!prev) return;
+    if (map.size === 1) {
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
+      map.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      simRef.current?.orbitCamera(dx, dy);
+    } else if (map.size >= 2) {
+      const ptsBefore = Array.from(map.values());
+      const prevMidX = (ptsBefore[0].x + ptsBefore[1].x) * 0.5;
+      const prevMidY = (ptsBefore[0].y + ptsBefore[1].y) * 0.5;
+      map.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const pts = Array.from(map.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (pinchDistRef.current !== null) {
+        const delta = pinchDistRef.current - dist;
+        if (Math.abs(delta) > 0.5) {
+          simRef.current?.zoomCamera(delta * 0.14);
+        }
+      }
+      pinchDistRef.current = dist;
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      simRef.current?.orbitCamera((midX - prevMidX) * 0.55, (midY - prevMidY) * 0.55);
+    }
+  };
+
+  const onLookUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    lookPointersRef.current.delete(e.pointerId);
+    if (lookPointersRef.current.size < 2) {
+      pinchDistRef.current = null;
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-40 overflow-hidden bg-[#0b1014] select-none touch-none overscroll-none">
       {/* Dedicated WebGL container (no CSS blur/filter layers over canvas) */}
       <div ref={mountRef} className="w-full h-full touch-none" aria-label="Ciudad Madera en 3D" />
 
-      {/* Mobile full-screen touch-drag camera look pad (under HUD & buttons at z-10) */}
-      {showTouch && !dockOpen && !hud.hqMenuOpen && (
+      {/* Mobile full-screen multi-touch camera orbit + 2-finger pinch-to-zoom pad (under HUD & buttons at z-10) */}
+      {showTouch && !dockOpen && !hud.hqMenuOpen && !freeRoamOpen && (
         <div
           className="fixed inset-0 z-10 touch-none"
-          onPointerDown={(e) => {
-            if (lookPtrRef.current !== null) return;
-            lookPtrRef.current = e.pointerId;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            lookLastRef.current = { x: e.clientX, y: e.clientY };
-          }}
-          onPointerMove={(e) => {
-            if (lookPtrRef.current !== e.pointerId) return;
-            const dx = e.clientX - lookLastRef.current.x;
-            const dy = e.clientY - lookLastRef.current.y;
-            lookLastRef.current = { x: e.clientX, y: e.clientY };
-            simRef.current?.orbitCamera(dx, dy);
-          }}
-          onPointerUp={(e) => {
-            if (lookPtrRef.current !== e.pointerId) return;
-            lookPtrRef.current = null;
-          }}
-          onPointerCancel={(e) => {
-            if (lookPtrRef.current === e.pointerId) lookPtrRef.current = null;
+          onPointerDown={onLookDown}
+          onPointerMove={onLookMove}
+          onPointerUp={onLookUp}
+          onPointerCancel={onLookUp}
+          onLostPointerCapture={() => {
+            lookPointersRef.current.clear();
+            pinchDistRef.current = null;
           }}
         />
       )}
 
-      {/* Center Crosshair Reticle + ADS Precision Ring + Target Lock Readout */}
-      {layout.showCrosshair3D && !hud.inVehicle && (
-        <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none flex flex-col items-center">
+      {/* Crosshair Reticle + ADS Precision Ring + Target Lock Readout */}
+      {!crosshairPos.hidden && !hud.inVehicle && (
+        <div
+          style={placedStyle(crosshairPos, hs, ho, 20)}
+          className="pointer-events-none flex flex-col items-center"
+        >
           <div
             className={`relative flex items-center justify-center transition-all ${
               hud.aiming ? 'w-5 h-5' : 'w-7 h-7'
             }`}
           >
             {hud.aiming && (
-              <span className="absolute inset-0 rounded-full border border-[#f5b841]/85" />
+              <span className="absolute inset-0 rounded-full border gtm-accent-border" />
             )}
             <span
               className={`absolute w-1.5 h-1.5 rounded-full ${
-                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'bg-[#f5b841]' : 'bg-white'
+                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'gtm-accent-bg' : 'bg-white'
               }`}
             />
             <span
               className={`absolute left-0 w-2 h-[2px] ${
-                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'bg-[#f5b841]' : 'bg-white/80'
+                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'gtm-accent-bg' : 'bg-white/80'
               }`}
             />
             <span
               className={`absolute right-0 w-2 h-[2px] ${
-                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'bg-[#f5b841]' : 'bg-white/80'
+                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'gtm-accent-bg' : 'bg-white/80'
               }`}
             />
             <span
               className={`absolute top-0 h-2 w-[2px] ${
-                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'bg-[#f5b841]' : 'bg-white/80'
+                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'gtm-accent-bg' : 'bg-white/80'
               }`}
             />
             <span
               className={`absolute bottom-0 h-2 w-[2px] ${
-                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'bg-[#f5b841]' : 'bg-white/80'
+                hud.lockedTarget ? 'bg-[#ff4d4f]' : hud.aiming ? 'gtm-accent-bg' : 'bg-white/80'
               }`}
             />
           </div>
           {hud.lockedTarget && (
-            <div className="mt-1 bg-[#0b1014]/88 border border-[#ff4d4f]/55 rounded px-2 py-0.5 text-center min-w-[110px]">
+            <div className="mt-1 hud-surface border border-[#ff4d4f]/55 px-2 py-0.5 text-center min-w-[110px]">
               <div className="text-[10px] font-bold text-[#ff6b6b] leading-tight truncate">
                 {hud.lockedTarget.name}
                 {hud.lockedTarget.isNpc ? ' (Civil)' : ''}
@@ -518,15 +624,18 @@ export function Game3DView({
         </div>
       )}
 
-      {/* Top row HUD */}
-      <div className="fixed top-2.5 left-2.5 right-2.5 z-30 flex items-start justify-between gap-2 pointer-events-none">
-        {/* Top-left: Location + Vitals + Money + Wanted + Live 3D Minimap Radar */}
-        <div className="flex flex-col items-start gap-1.5 pointer-events-none">
-          <div className="bg-[#0b1014]/90 border border-white/15 rounded-md px-3 py-2 w-[180px] sm:w-[240px] pointer-events-auto">
+      {/* Safe-area positioned HUD stage */}
+      <div className="fixed inset-2.5 sm:inset-3.5 z-30 pointer-events-none">
+        {/* Info: Zone, Street & Compass */}
+        {!infoPos.hidden && (
+          <div
+            style={placedStyle(infoPos, hs, ho, 31)}
+            className="hud-surface px-3 py-1.5 w-[178px] sm:w-[228px] pointer-events-auto"
+          >
             <div className="flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-[#f5b841] shrink-0" />
+              <MapPin className="w-3.5 h-3.5 gtm-accent-text shrink-0" />
               <span className="text-[11px] sm:text-xs font-bold text-[#eef2f5] truncate">{hud.zone}</span>
-              <span className="ml-auto text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f5b841]/20 text-[#f5b841] shrink-0">
+              <span className="ml-auto text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10 gtm-accent-text shrink-0">
                 3D
               </span>
             </div>
@@ -536,31 +645,16 @@ export function Game3DView({
               <Compass className="w-3 h-3 text-[#48c6ff] shrink-0" />
               <span>{hud.headingDeg}°</span>
             </div>
+          </div>
+        )}
 
-            <div className="mt-1.5 flex flex-col gap-1 border-t border-white/10 pt-1.5">
-              <div className="flex items-center gap-1.5">
-                <Heart className="w-3 h-3 text-[#38d36e] shrink-0" />
-                <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full ${hud.hp < 35 ? 'bg-[#ff595e]' : 'bg-[#38d36e]'}`}
-                    style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
-                  />
-                </div>
-                <span className="text-[10px] font-mono tabular-nums text-[#eef2f5]/85 w-6 text-right">{hud.hp}</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Shield className="w-3 h-3 text-[#48c6ff] shrink-0" />
-                <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#48c6ff]"
-                    style={{ width: `${Math.max(0, Math.min(100, hud.vest))}%` }}
-                  />
-                </div>
-                <span className="text-[10px] font-mono tabular-nums text-[#eef2f5]/85 w-6 text-right">{hud.vest}</span>
-              </div>
-            </div>
-
-            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1">
+        {/* Money, GPS / Arrests, Wanted & Radio */}
+        {!moneyPos.hidden && (
+          <div
+            style={placedStyle(moneyPos, hs, ho, 31)}
+            className="hud-surface px-3 py-1.5 min-w-[160px] pointer-events-auto"
+          >
+            <div className="flex items-center justify-between gap-2.5">
               <span className="font-mono tabular-nums font-bold text-xs sm:text-sm text-[#38d36e]">
                 ${hud.money.toLocaleString('es-MX')}
               </span>
@@ -578,7 +672,7 @@ export function Game3DView({
               {hud.wanted > 0 && (
                 <div className="flex items-center gap-0.5">
                   {Array.from({ length: Math.min(5, hud.wanted) }).map((_, i) => (
-                    <Star key={i} className="w-3 h-3 text-[#f5b841] fill-[#f5b841]" />
+                    <Star key={i} className="w-3 h-3 gtm-accent-text fill-current" />
                   ))}
                 </div>
               )}
@@ -588,18 +682,51 @@ export function Game3DView({
                 type="button"
                 onClick={handleNextSong}
                 title="Cambiar canción o estación"
-                className="mt-1 w-full text-left text-[10px] text-[#f5b841] hover:text-white truncate border-t border-white/10 pt-1 cursor-pointer"
+                className="mt-1 w-full text-left text-[10px] gtm-accent-text hover:text-white truncate border-t border-white/10 pt-1 cursor-pointer"
               >
                 ♪ {radioState.name}
               </button>
             )}
           </div>
+        )}
 
+        {/* Vitals: HP & Vest */}
+        {!vitalsPos.hidden && (
+          <div
+            style={placedStyle(vitalsPos, hs, ho, 31)}
+            className="hud-surface px-3 py-1.5 w-[162px] sm:w-[196px] flex flex-col gap-1 pointer-events-auto"
+          >
+            <div className="flex items-center gap-1.5">
+              <Heart className="w-3 h-3 text-[#38d36e] shrink-0" />
+              <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
+                <div
+                  className={`h-full ${hud.hp < 35 ? 'bg-[#ff595e]' : 'bg-[#38d36e]'}`}
+                  style={{ width: `${Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100))}%` }}
+                />
+              </div>
+              <span className="text-[10px] font-mono tabular-nums text-[#eef2f5]/85 w-6 text-right">{hud.hp}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Shield className="w-3 h-3 text-[#48c6ff] shrink-0" />
+              <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#48c6ff]"
+                  style={{ width: `${Math.max(0, Math.min(100, hud.vest))}%` }}
+                />
+              </div>
+              <span className="text-[10px] font-mono tabular-nums text-[#eef2f5]/85 w-6 text-right">{hud.vest}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Live 3D Minimap Radar */}
+        {!radarPos.hidden && (
           <button
             type="button"
+            style={placedStyle(radarPos, hs, ho, 30)}
             onClick={() => onOpenMap?.(buildSyncResult())}
             title="Abrir mapa completo (M)"
-            className="pointer-events-auto relative overflow-hidden rounded-md border border-white/20 bg-[#0b1014]/90 shadow-lg hover:border-[#f5b841]/75 transition-colors cursor-pointer"
+            className="pointer-events-auto overflow-hidden hud-surface shadow-lg hover:border-[#f5b841]/75 transition-colors cursor-pointer"
           >
             <canvas
               ref={radarRef}
@@ -615,139 +742,123 @@ export function Game3DView({
               {hud.waypoint ? (
                 <span className="text-[#48c6ff] shrink-0">{hud.waypoint.distM}m</span>
               ) : hud.activeMission ? (
-                <span className="text-[#f5b841] shrink-0">{hud.activeMission.distM}m</span>
+                <span className="gtm-accent-text shrink-0">{hud.activeMission.distM}m</span>
               ) : null}
             </div>
           </button>
-        </div>
+        )}
 
-        {/* Top-center: Toast notifications, active mission/story, house interior status & EMS */}
-        <div className="hidden md:flex flex-col items-center gap-1.5 max-w-md pointer-events-none">
-          {hud.activeMission && (
-            <div className="bg-[#0b1014]/94 border border-[#f5b841]/55 rounded-md px-3.5 py-1.5 text-center shadow-lg">
-              <div className="flex items-center justify-center gap-2 text-xs font-bold text-[#f5b841]">
-                <span className="truncate max-w-[230px]">{hud.activeMission.title}</span>
-                <span className="font-mono tabular-nums text-[#eef2f5] shrink-0">
-                  {hud.activeMission.distM}m
-                </span>
-                {hud.activeMission.remainingHostiles !== undefined && (
-                  <span className="font-mono tabular-nums text-[#ff6b6b] shrink-0">
-                    · {hud.activeMission.remainingHostiles} hostiles
+        {/* Mission, Story Switcher, Toasts & Unit Counter */}
+        {!missionToastPos.hidden && (
+          <div
+            style={placedStyle(missionToastPos, hs, ho, 29)}
+            className="flex flex-col items-center gap-1.5 max-w-[82vw] md:max-w-md pointer-events-none"
+          >
+            {hud.activeMission && (
+              <div className="hud-surface border gtm-accent-border px-3 py-1 sm:px-3.5 sm:py-1.5 text-center shadow-lg">
+                <div className="flex items-center justify-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-bold gtm-accent-text">
+                  <span className="truncate max-w-[180px] sm:max-w-[230px]">
+                    {hud.activeMission.title}
                   </span>
-                )}
+                  {hud.activeMission.step && (
+                    <span className="font-mono text-[10px] px-1 py-0.5 rounded bg-white/10 text-white shrink-0">
+                      {hud.activeMission.step}
+                    </span>
+                  )}
+                  <span className="font-mono tabular-nums text-[#eef2f5] shrink-0">
+                    {hud.activeMission.distM}m
+                  </span>
+                  {typeof hud.activeMission.reward === 'number' && (
+                    <span className="font-mono tabular-nums text-[#38d36e] shrink-0">
+                      +${hud.activeMission.reward}
+                    </span>
+                  )}
+                  {typeof hud.activeMission.timer === 'number' && (
+                    <span className="font-mono tabular-nums text-[#ff6b6b] shrink-0">
+                      {hud.activeMission.timer}s
+                    </span>
+                  )}
+                  {hud.activeMission.remainingHostiles !== undefined && (
+                    <span className="font-mono tabular-nums text-[#ff6b6b] shrink-0">
+                      · {hud.activeMission.remainingHostiles}
+                      <span className="hidden md:inline"> hostiles</span>
+                    </span>
+                  )}
+                </div>
+                <p className="hidden md:block text-[11px] text-[#eef2f5]/78 mt-0.5 leading-snug">
+                  {hud.activeMission.desc}
+                </p>
               </div>
-              <p className="text-[11px] text-[#eef2f5]/78 mt-0.5 leading-snug">
-                {hud.activeMission.desc}
-              </p>
-            </div>
-          )}
-          {hud.storyActive && hud.storyAvailableSwitchIds.length > 1 && (
-            <div className="pointer-events-auto flex items-center gap-1 bg-[#0b1014]/92 border border-white/15 rounded-md p-1">
-              {hud.storyAvailableSwitchIds.map((pid) => {
-                const pDef = STORY_PROTAGONISTS[pid];
-                const active = hud.storyProtagonistId === pid;
-                return (
-                  <button
-                    key={pid}
-                    type="button"
-                    onClick={() => simRef.current?.switchStoryProtagonist(pid)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-[#1a2835] text-white border border-white/30'
-                        : 'text-[#eef2f5]/70 hover:bg-white/10'
-                    }`}
-                  >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: pDef.color }}
-                    />
-                    {pDef.alias}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {hud.toast && (
-            <div className="bg-[#0b1014]/92 border border-[#f5b841]/45 rounded-md px-3 py-1.5 text-xs font-semibold text-[#f5b841] text-center">
-              {hud.toast}
-            </div>
-          )}
-          {hud.insideHouse && (
-            <div className="pointer-events-auto flex items-center gap-2 bg-[#161c22]/94 border border-[#f5b841]/45 rounded-md px-3 py-1 text-xs text-[#eef2f5]">
-              <DoorOpen className="w-3.5 h-3.5 text-[#f5b841] shrink-0" />
-              <span className="font-semibold truncate max-w-[180px]">{hud.insideHouse.name}</span>
-              <span className="font-mono text-[10px] text-[#38d36e]">
-                Botín {hud.insideHouse.looted}/{hud.insideHouse.totalLoot}
-              </span>
-              <button
-                type="button"
-                onClick={() => simRef.current?.exitCurrentHouse()}
-                className="ml-1 px-2 py-0.5 rounded bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] text-[10px] font-bold cursor-pointer"
-              >
-                Salir
-              </button>
-            </div>
-          )}
-          {hud.nearbyLoot && (
-            <button
-              type="button"
-              onClick={() => simRef.current?.interactOrArrest()}
-              className="pointer-events-auto flex items-center gap-1.5 bg-[#2e230a]/94 hover:bg-[#44340e] border border-[#f5b841]/70 rounded-md px-3 py-1.5 text-xs font-bold text-[#ffd166] cursor-pointer"
-            >
-              <Gem className="w-3.5 h-3.5" />
-              [E] Robar: {hud.nearbyLoot.label}{' '}
-              <span className="font-mono text-[10px] text-[#38d36e]">({hud.nearbyLoot.valueText})</span>
-            </button>
-          )}
-          {hud.nearbyDoor && !hud.nearbyLoot && (
-            <button
-              type="button"
-              onClick={() => simRef.current?.interactOrArrest()}
-              className="pointer-events-auto flex items-center gap-1.5 bg-[#122620]/94 hover:bg-[#1a382f] border border-[#38d36e]/60 rounded-md px-3 py-1.5 text-xs font-bold text-[#6ee7b7] cursor-pointer"
-            >
-              <DoorOpen className="w-3.5 h-3.5" />
-              {hud.nearbyDoor.isExit
-                ? `[E] Salir de ${hud.nearbyDoor.name}`
-                : `[E] Entrar: ${hud.nearbyDoor.name} (${hud.nearbyDoor.remainingLoot} botín)`}
-            </button>
-          )}
-          {hud.arrestTarget && !hud.nearbyLoot && !hud.nearbyDoor && (
-            <button
-              type="button"
-              onClick={() => simRef.current?.interactOrArrest()}
-              className="pointer-events-auto flex items-center gap-1.5 bg-[#0f2938]/92 hover:bg-[#174057] border border-[#48c6ff]/55 rounded-md px-3 py-1.5 text-xs font-bold text-[#48c6ff] cursor-pointer"
-            >
-              <Shield className="w-3.5 h-3.5" />
-              {hud.arrestTarget.cuffed
-                ? `[E] Remitir: ${hud.arrestTarget.name}`
-                : `[E] Arrestar: ${hud.arrestTarget.name}`}{' '}
-              <span className="font-mono text-[10px] text-[#eef2f5]/80">{hud.arrestTarget.distM}m</span>
-            </button>
-          )}
-          <div className="flex items-center gap-2 text-[10px] font-mono bg-[#0b1014]/82 border border-white/10 rounded px-2.5 py-0.5 text-[#eef2f5]/75">
-            <span>Aliados: <strong className="text-[#48c6ff]">{hud.alliesCount}</strong></span>
-            <span>·</span>
-            <span>Hostiles: <strong className="text-[#ff6b6b]">{hud.hostilesCount}</strong></span>
-            {(hud.emsActive > 0 || hud.corpsesWaiting > 0) && (
-              <>
-                <span>·</span>
-                <span className="flex items-center gap-1 text-[#fca5a5]">
-                  <Siren className="w-3 h-3 text-[#ff595e]" />
-                  EMS: <strong>{hud.emsActive}</strong> · Cuerpos: <strong>{hud.corpsesWaiting}</strong>
-                </span>
-              </>
             )}
+            {hud.storyActive && hud.storyAvailableSwitchIds.length > 1 && (
+              <div className="pointer-events-auto flex items-center gap-1 hud-surface border border-white/15 p-1">
+                {hud.storyAvailableSwitchIds.map((pid) => {
+                  const pDef = STORY_PROTAGONISTS[pid];
+                  const active = hud.storyProtagonistId === pid;
+                  return (
+                    <button
+                      key={pid}
+                      type="button"
+                      onClick={() => simRef.current?.switchStoryProtagonist(pid)}
+                      className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded text-[10px] sm:text-[11px] font-bold cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#1a2835] text-white border border-white/30'
+                          : 'text-[#eef2f5]/70 hover:bg-white/10'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: pDef.color }}
+                      />
+                      {pDef.alias}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {hud.toast && (
+              <div className="hud-surface border gtm-accent-border px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-semibold gtm-accent-text text-center">
+                {hud.toast}
+              </div>
+            )}
+            <div className="hidden md:flex items-center gap-2 text-[10px] font-mono hud-surface border border-white/10 px-2.5 py-0.5 text-[#eef2f5]/75">
+              <span>Aliados: <strong className="text-[#48c6ff]">{hud.alliesCount}</strong></span>
+              <span>·</span>
+              <span>Hostiles: <strong className="text-[#ff6b6b]">{hud.hostilesCount}</strong></span>
+              {(hud.emsActive > 0 || hud.corpsesWaiting > 0) && (
+                <>
+                  <span>·</span>
+                  <span className="flex items-center gap-1 text-[#fca5a5]">
+                    <Siren className="w-3 h-3 text-[#ff595e]" />
+                    EMS: <strong>{hud.emsActive}</strong> · Cuerpos: <strong>{hud.corpsesWaiting}</strong>
+                  </span>
+                </>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Top-right: Map + Phone + Tactical Reinforcements + Camera + Layout + Return to 2D */}
-        <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 pointer-events-auto max-w-[58vw] sm:max-w-none">
+        {/* Top utility actions */}
+        {!topActionsPos.hidden && (
+        <div
+          style={placedStyle(topActionsPos, hs, ho, 32)}
+          className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 pointer-events-auto max-w-[66vw] sm:max-w-none"
+        >
+          <button
+            type="button"
+            onClick={() => setFreeRoamOpen(true)}
+            title="Misiones y Tiempo Libre (Carreras, Taxi, Pesca, Dados)"
+            className="flex items-center gap-1 hud-surface hover:bg-[#38d36e] hover:text-[#0b1014] text-[#38d36e] font-bold text-[11px] px-2 py-2 cursor-pointer whitespace-nowrap"
+          >
+            <Trophy className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Misiones</span>
+          </button>
           {onOpenMap && (
             <button
               type="button"
               onClick={() => onOpenMap(buildSyncResult())}
               title="Mapa de Ciudad Madera (M)"
-              className="bg-[#0b1014]/92 hover:bg-[#1b2731] border border-white/15 text-[#eef2f5] p-2 rounded-md cursor-pointer"
+              className="hud-surface hover:bg-[#1b2731] text-[#eef2f5] p-2 cursor-pointer"
             >
               <MapIcon className="w-3.5 h-3.5" />
             </button>
@@ -757,7 +868,7 @@ export function Game3DView({
               type="button"
               onClick={() => onOpenPhone(buildSyncResult())}
               title="Celular · MaderaNet (P)"
-              className="relative bg-[#0b1014]/92 hover:bg-[#1b2731] border border-white/15 text-[#eef2f5] p-2 rounded-md cursor-pointer"
+              className="relative hud-surface hover:bg-[#1b2731] text-[#eef2f5] p-2 cursor-pointer"
             >
               <Smartphone className="w-3.5 h-3.5" />
               {unreadSocial > 0 && (
@@ -798,7 +909,7 @@ export function Game3DView({
             className={`flex items-center gap-1 font-bold text-[11px] px-2 py-2 rounded-md cursor-pointer whitespace-nowrap border touch-none ${
               hud.cameraPreset === 'first'
                 ? 'bg-[#f5b841] border-[#f5b841] text-[#0b1014]'
-                : 'bg-[#0b1014]/92 hover:bg-[#1b2731] border-white/15 text-[#eef2f5]'
+                : 'hud-surface hover:bg-[#1b2731] text-[#eef2f5]'
             }`}
           >
             <Eye className="w-3.5 h-3.5" />
@@ -813,13 +924,13 @@ export function Game3DView({
             className={`flex items-center gap-1 font-bold text-[11px] px-2 py-2 rounded-md cursor-pointer whitespace-nowrap border touch-none ${
               hud.cameraPreset === 'free'
                 ? 'bg-[#48c6ff] border-[#48c6ff] text-[#0b1014]'
-                : 'bg-[#0b1014]/92 hover:bg-[#1b2731] border-white/15 text-[#eef2f5]'
+                : 'hud-surface hover:bg-[#1b2731] text-[#eef2f5]'
             }`}
           >
             <Video className="w-3.5 h-3.5" />
             <span className="hidden lg:inline">Libre (C)</span>
           </button>
-          <div className="flex items-center rounded-md overflow-hidden border border-white/15 bg-[#0b1014]/92">
+          <div className="flex items-center overflow-hidden hud-surface">
             <button
               type="button"
               onClick={() => simRef.current?.zoomCamera(-6)}
@@ -846,7 +957,7 @@ export function Game3DView({
                 ? 'bg-[#17364f] border-[#48c6ff]/60 text-[#7dd3fc]'
                 : hud.weather === 'sierra'
                   ? 'bg-[#1c2b27] border-[#6ee7b7]/50 text-[#6ee7b7]'
-                  : 'bg-[#0b1014]/92 hover:bg-[#1b2731] border-white/15 text-[#eef2f5]'
+                  : 'hud-surface hover:bg-[#1b2731] text-[#eef2f5]'
             }`}
           >
             <CloudRain className="w-3.5 h-3.5" />
@@ -859,7 +970,7 @@ export function Game3DView({
               className={`p-2 rounded-md border cursor-pointer ${
                 radioState.playing
                   ? 'bg-[#f5b841] border-[#f5b841] text-[#0b1014]'
-                  : 'bg-[#0b1014]/92 hover:bg-[#1b2731] border-white/15 text-[#eef2f5]'
+                  : 'hud-surface hover:bg-[#1b2731] text-[#eef2f5]'
               }`}
             >
               <RadioIcon className="w-3.5 h-3.5" />
@@ -869,7 +980,7 @@ export function Game3DView({
             type="button"
             onClick={onOpenLayout}
             title="Personalizar Layout y controles"
-            className="bg-[#0b1014]/92 hover:bg-[#1b2731] border border-white/15 text-[#eef2f5] p-2 rounded-md cursor-pointer"
+            className="hud-surface hover:bg-[#1b2731] text-[#eef2f5] p-2 cursor-pointer"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
@@ -877,7 +988,7 @@ export function Game3DView({
             type="button"
             onClick={onToggleFullscreen}
             title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
-            className="bg-[#0b1014]/92 hover:bg-[#1b2731] border border-white/15 text-[#eef2f5] p-2 rounded-md cursor-pointer"
+            className="hud-surface hover:bg-[#1b2731] text-[#eef2f5] p-2 cursor-pointer"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
@@ -901,127 +1012,114 @@ export function Game3DView({
             <span>2D</span>
           </button>
         </div>
-      </div>
+        )}
 
-      {/* Mobile toast, live event, active mission, EMS & contextual house/loot banners */}
-      <div className="fixed top-28 md:top-16 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 max-w-[90vw] pointer-events-none">
-        {hud.activeMission && (
-          <div className="md:hidden bg-[#0b1014]/94 border border-[#f5b841]/55 rounded-md px-2.5 py-1 text-center">
-            <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold text-[#f5b841]">
-              <span className="truncate max-w-[180px]">{hud.activeMission.title}</span>
-              <span className="font-mono text-[#eef2f5]">{hud.activeMission.distM}m</span>
-              {hud.activeMission.remainingHostiles !== undefined && (
-                <span className="font-mono text-[#ff6b6b]">
-                  · {hud.activeMission.remainingHostiles}
+        {/* Contextual action banners (event, house interior, loot, door, arrest, HQ, mobile EMS) */}
+        {!contextBannerPos.hidden &&
+          (hud.activeEvent ||
+            hud.insideHouse ||
+            hud.nearbyLoot ||
+            hud.nearbyDoor ||
+            hud.arrestTarget ||
+            hud.nearbyHQ ||
+            hud.emsActive > 0 ||
+            hud.corpsesWaiting > 0) && (
+          <div
+            style={placedStyle(contextBannerPos, hs, ho, 30)}
+            className="flex flex-col items-center gap-1.5 max-w-[90vw] pointer-events-none"
+          >
+            {hud.activeEvent && (
+              <div className="hud-surface border border-[#48c6ff]/50 px-3 py-1 text-[11px] font-semibold text-[#7dd3fc] text-center">
+                {hud.activeEvent}
+              </div>
+            )}
+            {hud.insideHouse && (
+              <div className="pointer-events-auto flex items-center gap-2 hud-surface border gtm-accent-border px-2.5 py-1 text-[11px] text-[#eef2f5]">
+                <DoorOpen className="w-3.5 h-3.5 gtm-accent-text shrink-0" />
+                <span className="font-semibold truncate max-w-[140px]">{hud.insideHouse.name}</span>
+                <span className="font-mono text-[10px] text-[#38d36e]">
+                  {hud.insideHouse.looted}/{hud.insideHouse.totalLoot}
                 </span>
-              )}
-            </div>
-          </div>
-        )}
-        {hud.storyActive && hud.storyAvailableSwitchIds.length > 1 && (
-          <div className="md:hidden pointer-events-auto flex items-center gap-1 bg-[#0b1014]/92 border border-white/15 rounded-md p-1">
-            {hud.storyAvailableSwitchIds.map((pid) => {
-              const pDef = STORY_PROTAGONISTS[pid];
-              const active = hud.storyProtagonistId === pid;
-              return (
                 <button
-                  key={pid}
                   type="button"
-                  onClick={() => simRef.current?.switchStoryProtagonist(pid)}
-                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                    active ? 'bg-[#1a2835] text-white border border-white/30' : 'text-[#eef2f5]/70'
-                  }`}
+                  onClick={() => simRef.current?.exitCurrentHouse()}
+                  className="px-2 py-0.5 rounded gtm-accent-bg text-[#0b1014] text-[10px] font-bold cursor-pointer"
                 >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: pDef.color }}
-                  />
-                  {pDef.alias}
+                  Salir
                 </button>
-              );
-            })}
-          </div>
-        )}
-        {hud.activeEvent && (
-          <div className="bg-[#0b1014]/92 border border-[#48c6ff]/50 rounded-md px-3 py-1 text-[11px] font-semibold text-[#7dd3fc] text-center">
-            {hud.activeEvent}
-          </div>
-        )}
-        {hud.toast && (
-          <div className="md:hidden bg-[#0b1014]/92 border border-[#f5b841]/45 rounded-md px-3 py-1 text-[11px] font-semibold text-[#f5b841] text-center">
-            {hud.toast}
-          </div>
-        )}
-        {hud.insideHouse && (
-          <div className="pointer-events-auto flex items-center gap-2 bg-[#161c22]/94 border border-[#f5b841]/45 rounded-md px-2.5 py-1 text-[11px] text-[#eef2f5]">
-            <DoorOpen className="w-3.5 h-3.5 text-[#f5b841] shrink-0" />
-            <span className="font-semibold truncate max-w-[130px]">{hud.insideHouse.name}</span>
-            <span className="font-mono text-[10px] text-[#38d36e]">
-              {hud.insideHouse.looted}/{hud.insideHouse.totalLoot}
-            </span>
-            <button
-              type="button"
-              onClick={() => simRef.current?.exitCurrentHouse()}
-              className="px-2 py-0.5 rounded bg-[#f5b841] text-[#0b1014] text-[10px] font-bold"
-            >
-              Salir
-            </button>
-          </div>
-        )}
-        {hud.nearbyLoot && (
-          <button
-            type="button"
-            onClick={() => simRef.current?.interactOrArrest()}
-            className="pointer-events-auto flex items-center gap-1.5 bg-[#2e230a]/94 border border-[#f5b841]/70 rounded-md px-3 py-1.5 text-[11px] font-bold text-[#ffd166]"
-          >
-            <Gem className="w-3.5 h-3.5" />
-            Robar: {hud.nearbyLoot.label} ({hud.nearbyLoot.valueText})
-          </button>
-        )}
-        {hud.nearbyDoor && !hud.nearbyLoot && (
-          <button
-            type="button"
-            onClick={() => simRef.current?.interactOrArrest()}
-            className="pointer-events-auto flex items-center gap-1.5 bg-[#122620]/94 border border-[#38d36e]/60 rounded-md px-3 py-1.5 text-[11px] font-bold text-[#6ee7b7]"
-          >
-            <DoorOpen className="w-3.5 h-3.5" />
-            {hud.nearbyDoor.isExit
-              ? `Salir de ${hud.nearbyDoor.name}`
-              : `Entrar: ${hud.nearbyDoor.name} (${hud.nearbyDoor.remainingLoot})`}
-          </button>
-        )}
-        {hud.nearbyHQ && !hud.nearbyLoot && !hud.nearbyDoor && !hud.hqMenuOpen && (
-          <button
-            type="button"
-            onClick={() => simRef.current?.openHqMenu(hud.nearbyHQ)}
-            className={`pointer-events-auto flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[11px] font-bold border ${
-              hud.nearbyHQ === 'pol'
-                ? 'bg-[#0e203d]/95 border-[#48c6ff]/70 text-[#7dd3fc]'
-                : 'bg-[#1a2815]/95 border-[#7fb069]/70 text-[#b7e4a0]'
-            }`}
-          >
-            <Shield className="w-3.5 h-3.5" />
-            {hud.nearbyHQ === 'pol' ? 'Comandancia Policía (E)' : 'Cuartel Militar (E)'}
-          </button>
-        )}
-        {(hud.emsActive > 0 || hud.corpsesWaiting > 0) && (
-          <div className="flex items-center gap-1 bg-[#0b1014]/88 border border-[#ff595e]/40 rounded px-2 py-0.5 text-[10px] font-mono text-[#fca5a5]">
-            <Siren className="w-3 h-3 text-[#ff595e]" />
-            <span>EMS: {hud.emsActive} · Cuerpos: {hud.corpsesWaiting}</span>
+              </div>
+            )}
+            {hud.nearbyLoot && (
+              <button
+                type="button"
+                onClick={() => simRef.current?.interactOrArrest()}
+                className="pointer-events-auto flex items-center gap-1.5 hud-surface border gtm-accent-border px-3 py-1.5 text-[11px] font-bold text-[#ffd166] cursor-pointer"
+              >
+                <Gem className="w-3.5 h-3.5" />
+                Robar: {hud.nearbyLoot.label} ({hud.nearbyLoot.valueText})
+              </button>
+            )}
+            {hud.nearbyDoor && !hud.nearbyLoot && (
+              <button
+                type="button"
+                onClick={() => simRef.current?.interactOrArrest()}
+                className="pointer-events-auto flex items-center gap-1.5 hud-surface border border-[#38d36e]/60 px-3 py-1.5 text-[11px] font-bold text-[#6ee7b7] cursor-pointer"
+              >
+                <DoorOpen className="w-3.5 h-3.5" />
+                {hud.nearbyDoor.isExit
+                  ? `Salir de ${hud.nearbyDoor.name}`
+                  : `Entrar: ${hud.nearbyDoor.name} (${hud.nearbyDoor.remainingLoot})`}
+              </button>
+            )}
+            {hud.arrestTarget && !hud.nearbyLoot && !hud.nearbyDoor && !hud.nearbyHQ && (
+              <button
+                type="button"
+                onClick={() => simRef.current?.interactOrArrest()}
+                className="pointer-events-auto flex items-center gap-1.5 hud-surface border border-[#48c6ff]/70 px-3 py-1.5 text-[11px] font-bold text-[#7dd3fc] shadow-lg cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                {hud.arrestTarget.cuffed
+                  ? `Remitir: ${hud.arrestTarget.name}`
+                  : `Arrestar: ${hud.arrestTarget.name}`}{' '}
+                <span className="font-mono text-[10px] text-[#eef2f5]/85">
+                  {hud.arrestTarget.distM}m
+                </span>
+              </button>
+            )}
+            {hud.nearbyHQ && !hud.nearbyLoot && !hud.nearbyDoor && !hud.hqMenuOpen && (
+              <button
+                type="button"
+                onClick={() => simRef.current?.openHqMenu(hud.nearbyHQ)}
+                className={`pointer-events-auto flex items-center gap-1.5 hud-surface px-3 py-1.5 text-[11px] font-bold border cursor-pointer ${
+                  hud.nearbyHQ === 'pol'
+                    ? 'border-[#48c6ff]/70 text-[#7dd3fc]'
+                    : 'border-[#7fb069]/70 text-[#b7e4a0]'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" />
+                {hud.nearbyHQ === 'pol' ? 'Comandancia Policía (E)' : 'Cuartel Militar (E)'}
+              </button>
+            )}
+            {(hud.emsActive > 0 || hud.corpsesWaiting > 0) && (
+              <div className="md:hidden flex items-center gap-1 hud-surface border border-[#ff595e]/40 px-2 py-0.5 text-[10px] font-mono text-[#fca5a5]">
+                <Siren className="w-3 h-3 text-[#ff595e]" />
+                <span>EMS: {hud.emsActive} · Cuerpos: {hud.corpsesWaiting}</span>
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {/* HQ INTERACTIVE PANEL: COMANDANCIA MUNICIPAL / CUARTEL MILITAR */}
       {hud.hqMenuOpen && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-black/45">
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-2 sm:p-4 bg-black/45">
           <div
-            className={`w-full max-w-sm rounded-xl bg-[#0b1014]/95 border shadow-2xl overflow-hidden ${
+            className={`w-full max-w-sm [@media(max-height:480px)]:max-w-md max-h-[92dvh] flex flex-col rounded-xl bg-[#0b1014]/95 border shadow-2xl overflow-hidden ${
               hud.hqMenuOpen === 'pol' ? 'border-[#48c6ff]/50' : 'border-[#7fb069]/50'
             }`}
           >
             <div
-              className={`flex items-center justify-between px-4 py-3 border-b border-white/10 ${
+              className={`flex items-center justify-between px-4 py-2.5 sm:py-3 border-b border-white/10 shrink-0 ${
                 hud.hqMenuOpen === 'pol' ? 'bg-[#102646]' : 'bg-[#1e2f19]'
               }`}
             >
@@ -1052,7 +1150,7 @@ export function Game3DView({
               </button>
             </div>
 
-            <div className="p-3.5 flex flex-col gap-2 text-xs">
+            <div className="gtm-scroll flex-1 overflow-y-auto p-3 sm:p-3.5 flex flex-col gap-2 text-xs">
               <button
                 type="button"
                 onClick={() => simRef.current?.setHqDuty(hud.hqMenuOpen!)}
@@ -1176,171 +1274,276 @@ export function Game3DView({
         </div>
       )}
 
-      {/* XBOX LEFT STICK (L) & X / Y / B / A MOBILE TOUCH CONTROLS */}
+      {/* MOBILE MULTI-TOUCH CONTROLS: Left Stick / Wheel, Compact YXBA, Shifter, Pedals, Diamond XYBA */}
       {showTouch && (
-        <div
-          className={`fixed inset-x-0 bottom-14 z-20 flex items-end justify-between px-3 sm:px-5 pointer-events-none select-none touch-none ${
-            layout.swapSides ? 'flex-row-reverse' : 'flex-row'
-          }`}
-        >
-          {/* Left Analog Joystick (L) - Walk / Sprint / Vehicle Steer + Gas/Reverse */}
+        <div className="fixed inset-2.5 sm:inset-3.5 z-20 pointer-events-none select-none touch-none">
+          {/* Left Control: Steering Wheel (vehicle) OR Left Joystick (on foot) */}
           <div
-            ref={stickRef}
-            style={ctrlScaleStyle}
-            aria-label="Joystick izquierdo L"
-            className={`relative w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-[#0b1014]/65 border-2 border-white/25 pointer-events-auto touch-none shadow-lg ${
-              layout.swapSides ? 'origin-bottom-right' : 'origin-bottom-left'
-            }`}
-            onPointerDown={(e) => {
-              if (stickPtrRef.current !== null) return;
-              stickPtrRef.current = e.pointerId;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              updateStick(e.clientX, e.clientY);
-            }}
-            onPointerMove={(e) => {
-              if (stickPtrRef.current !== e.pointerId) return;
-              updateStick(e.clientX, e.clientY);
-            }}
-            onPointerUp={(e) => releaseStick(e.pointerId)}
-            onPointerCancel={(e) => releaseStick(e.pointerId)}
+            style={placedStyle(leftPos, globalScale, globalOpacity, 22)}
+            className="pointer-events-auto touch-none"
           >
-            <span className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-px bg-white/10 pointer-events-none" />
-            <span className="absolute inset-y-3 left-1/2 -translate-x-1/2 w-px bg-white/10 pointer-events-none" />
-            <div
-              className="absolute left-1/2 top-1/2 w-10 h-10 sm:w-12 sm:h-12 -ml-5 -mt-5 sm:-ml-6 sm:-mt-6 rounded-full bg-[#1a222a]/95 border-2 border-white/75 shadow-lg flex items-center justify-center pointer-events-none"
-              style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
-            >
-              <span className="text-[10px] font-black text-white/90">L</span>
-            </div>
+            {hud.inVehicle ? (
+              <SteeringWheelControl
+                onSteer={(val) => simRef.current?.setTouchSteer(val)}
+              />
+            ) : (
+              <div
+                ref={stickRef}
+                aria-label="Joystick izquierdo L"
+                className="relative w-24 h-24 sm:w-28 sm:h-28 [@media(max-height:460px)]:w-[88px] [@media(max-height:460px)]:h-[88px] rounded-full bg-[#0b1014]/65 border-2 border-white/25 pointer-events-auto touch-none shadow-lg"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  if (stickPtrRef.current !== null) return;
+                  stickPtrRef.current = e.pointerId;
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                  updateStick(e.clientX, e.clientY);
+                }}
+                onPointerMove={(e) => {
+                  if (stickPtrRef.current !== e.pointerId) return;
+                  e.stopPropagation();
+                  updateStick(e.clientX, e.clientY);
+                }}
+                onPointerUp={(e) => releaseStick(e.pointerId)}
+                onPointerCancel={(e) => releaseStick(e.pointerId)}
+                onLostPointerCapture={() => releaseStick()}
+              >
+                <span className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-px bg-white/10 pointer-events-none" />
+                <span className="absolute inset-y-3 left-1/2 -translate-x-1/2 w-px bg-white/10 pointer-events-none" />
+                <div
+                  className="absolute left-1/2 top-1/2 w-10 h-10 sm:w-12 sm:h-12 -ml-5 -mt-5 sm:-ml-6 sm:-mt-6 rounded-full bg-[#1a222a]/95 border-2 border-white/75 shadow-lg flex items-center justify-center pointer-events-none"
+                  style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
+                >
+                  <span className="text-[10px] font-black text-white/90">L</span>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Right Side: Xbox Diamond X Y B A */}
-          <div
-            style={ctrlScaleStyle}
-            className={`flex items-end pointer-events-auto touch-none ${
-              layout.swapSides ? 'origin-bottom-left' : 'origin-bottom-right'
-            }`}
-          >
-            {/* Xbox Diamond Cluster: Y (top), X (left), B (right), A (bottom) */}
-            <div className="relative w-[108px] h-[108px] sm:w-[126px] sm:h-[126px] shrink-0">
-              {/* Y - Top (Yellow): Enter / Exit vehicle */}
+          {hud.inVehicle ? (
+            <>
+              {!vehActPos.hidden && (
+                <div
+                  style={placedStyle(vehActPos, globalScale, globalOpacity, 22)}
+                  className="flex items-center gap-1.5 pointer-events-auto touch-none"
+                >
+                  <button
+                    type="button"
+                    {...fastTap('veh-y', () => simRef.current?.toggleVehicle())}
+                    aria-label="Botón Y: Salir"
+                    className="w-9 h-9 rounded-full bg-[#1e1b09]/95 active:scale-90 border-2 border-[#eab308] text-[#facc15] font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform cursor-pointer"
+                  >
+                    <span className="text-[11px] leading-none pointer-events-none">Y</span>
+                    <span className="text-[6px] font-bold opacity-85 leading-none mt-0.5 pointer-events-none">Salir</span>
+                  </button>
+                  <button
+                    type="button"
+                    {...fastTap('veh-x', () => simRef.current?.triggerXboxX())}
+                    aria-label="Botón X: Luces"
+                    className="w-9 h-9 rounded-full bg-[#0d192b]/95 active:scale-90 border-2 border-[#3b82f6] text-[#60a5fa] font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform cursor-pointer"
+                  >
+                    <span className="text-[11px] leading-none pointer-events-none">X</span>
+                    <span className="text-[6px] font-bold opacity-85 leading-none mt-0.5 pointer-events-none">Luces</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Botón B: Freno de mano"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      if (bPtrRef.current !== null) return;
+                      bPtrRef.current = e.pointerId;
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {
+                        // ignore
+                      }
+                      setBPressed(true);
+                      simRef.current?.setTouchBrake(true);
+                    }}
+                    onPointerUp={(e) => releaseB(e.pointerId)}
+                    onPointerCancel={(e) => releaseB(e.pointerId)}
+                    onLostPointerCapture={() => releaseB()}
+                    className={`w-9 h-9 rounded-full border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform cursor-pointer ${
+                      bPressed
+                        ? 'bg-[#ef4444] border-white text-white scale-90'
+                        : 'bg-[#2a0f12]/95 border-[#ef4444] text-[#f87171]'
+                    }`}
+                  >
+                    <span className="text-[11px] leading-none pointer-events-none">B</span>
+                    <span className="text-[6px] font-bold opacity-85 leading-none mt-0.5 pointer-events-none">Mano</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Botón A: Turbo"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      if (aPtrRef.current !== null) return;
+                      aPtrRef.current = e.pointerId;
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {
+                        // ignore
+                      }
+                      setAPressed(true);
+                      simRef.current?.setTouchSprint(true);
+                    }}
+                    onPointerUp={(e) => releaseA(e.pointerId)}
+                    onPointerCancel={(e) => releaseA(e.pointerId)}
+                    onLostPointerCapture={() => releaseA()}
+                    className={`w-9 h-9 rounded-full border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform cursor-pointer ${
+                      aPressed
+                        ? 'bg-[#22c55e] border-white text-[#07140c] scale-90'
+                        : 'bg-[#0b2314]/95 border-[#22c55e] text-[#4ade80]'
+                    }`}
+                  >
+                    <span className="text-[11px] leading-none pointer-events-none">A</span>
+                    <span className="text-[6px] font-bold opacity-85 leading-none mt-0.5 pointer-events-none">Turbo</span>
+                  </button>
+                </div>
+              )}
+
+              <div
+                style={placedStyle(shifterPos, globalScale, globalOpacity, 22)}
+                className="pointer-events-auto touch-none"
+              >
+                <GearShifterControl
+                  gear={hud.vehicleGear}
+                  trans={hud.vehicleTrans}
+                  onToggleTrans={() => simRef.current?.toggleTransmission()}
+                  onSetGear={(g) => simRef.current?.setGear(g)}
+                  onShiftUp={() => simRef.current?.shiftGear(1)}
+                  onShiftDown={() => simRef.current?.shiftGear(-1)}
+                />
+              </div>
+
+              <div
+                style={placedStyle(pedalsPos, globalScale, globalOpacity, 22)}
+                className="pointer-events-auto touch-none"
+              >
+                <PedalsControl
+                  trans={hud.vehicleTrans}
+                  onGas={(on) => simRef.current?.setPedalGas(on)}
+                  onBrake={(on) => simRef.current?.setPedalBrake(on)}
+                />
+              </div>
+            </>
+          ) : (
+            /* Xbox Diamond Cluster: Y (top), X (left), B (right), A (bottom) */
+            <div
+              style={placedStyle(rightPos, globalScale, globalOpacity, 22)}
+              className="relative w-[108px] h-[108px] sm:w-[126px] sm:h-[126px] [@media(max-height:460px)]:w-[96px] [@media(max-height:460px)]:h-[96px] pointer-events-auto touch-none"
+            >
+              {/* Y - Top (Yellow): Enter vehicle */}
               <button
                 type="button"
-                onClick={() => simRef.current?.toggleVehicle()}
-                aria-label="Botón Y: Auto / Salir"
-                className="absolute left-1/2 top-0 -translate-x-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-[#1e1b09]/95 active:scale-90 border-2 border-[#eab308] text-[#facc15] font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform"
+                {...fastTap('foot-y', () => simRef.current?.toggleVehicle())}
+                aria-label="Botón Y: Auto"
+                className="absolute left-1/2 top-0 -translate-x-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-[#1e1b09]/95 active:scale-90 border-2 border-[#eab308] text-[#facc15] font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform cursor-pointer"
               >
-                <span className="text-xs sm:text-sm leading-none">Y</span>
-                <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5">
-                  {hud.inVehicle ? 'Salir' : 'Auto'}
+                <span className="text-xs sm:text-sm leading-none pointer-events-none">Y</span>
+                <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5 pointer-events-none">
+                  Auto
                 </span>
               </button>
 
-              {/* X - Left (Blue): Context use / Reload / Lights */}
+              {/* X - Left (Blue): Context use / Reload */}
               <button
                 type="button"
-                onClick={() => simRef.current?.triggerXboxX()}
+                {...fastTap('foot-x', () => simRef.current?.triggerXboxX())}
                 aria-label="Botón X: Usar / Recargar"
-                className={`absolute left-0 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full active:scale-90 border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform ${
+                className={`absolute left-0 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full active:scale-90 border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform cursor-pointer ${
                   hud.nearbyLoot || hud.nearbyDoor || hud.nearbyHQ || hud.arrestTarget
                     ? 'bg-[#1d4ed8] border-white text-white'
                     : 'bg-[#0d192b]/95 border-[#3b82f6] text-[#60a5fa]'
                 }`}
               >
-                <span className="text-xs sm:text-sm leading-none">X</span>
-                <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5">
-                  {hud.inVehicle
-                    ? 'Luces'
-                    : hud.nearbyLoot || hud.nearbyDoor || hud.nearbyHQ || hud.arrestTarget
-                      ? 'Usar'
-                      : 'Recarg'}
+                <span className="text-xs sm:text-sm leading-none pointer-events-none">X</span>
+                <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5 pointer-events-none">
+                  {hud.nearbyLoot || hud.nearbyDoor || hud.nearbyHQ || hud.arrestTarget
+                    ? 'Usar'
+                    : 'Recarg'}
                 </span>
               </button>
 
-              {/* B - Right (Red): Hold Fire on foot / Handbrake in vehicle */}
+              {/* B - Right (Red): Hold Fire on foot */}
               <button
                 type="button"
-                aria-label={hud.inVehicle ? 'Botón B: Freno de mano' : 'Botón B: Disparar'}
+                aria-label="Botón B: Disparar"
                 onPointerDown={(e) => {
+                  e.stopPropagation();
                   if (bPtrRef.current !== null) return;
                   bPtrRef.current = e.pointerId;
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
                   setBPressed(true);
-                  if (hud.inVehicle) simRef.current?.setTouchBrake(true);
-                  else simRef.current?.setTouchFire(true);
+                  simRef.current?.setTouchFire(true);
                 }}
-                onPointerUp={(e) => {
-                  if (bPtrRef.current !== e.pointerId) return;
-                  bPtrRef.current = null;
-                  setBPressed(false);
-                  simRef.current?.setTouchBrake(false);
-                  simRef.current?.setTouchFire(false);
-                }}
-                onPointerCancel={(e) => {
-                  if (bPtrRef.current !== e.pointerId) return;
-                  bPtrRef.current = null;
-                  setBPressed(false);
-                  simRef.current?.setTouchBrake(false);
-                  simRef.current?.setTouchFire(false);
-                }}
-                className={`absolute right-0 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform ${
+                onPointerUp={(e) => releaseB(e.pointerId)}
+                onPointerCancel={(e) => releaseB(e.pointerId)}
+                onLostPointerCapture={() => releaseB()}
+                className={`absolute right-0 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform cursor-pointer ${
                   bPressed
                     ? 'bg-[#ef4444] border-white text-white scale-90'
                     : 'bg-[#2a0f12]/95 border-[#ef4444] text-[#f87171]'
                 }`}
               >
-                <span className="text-xs sm:text-sm leading-none">B</span>
-                <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5">
-                  {hud.inVehicle ? 'Freno' : 'Fuego'}
+                <span className="text-xs sm:text-sm leading-none pointer-events-none">B</span>
+                <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5 pointer-events-none">
+                  Fuego
                 </span>
               </button>
 
-              {/* A - Bottom (Green): Hold Jump on foot / Nitro Turbo in vehicle */}
+              {/* A - Bottom (Green): Hold Jump on foot */}
               <button
                 type="button"
-                aria-label={hud.inVehicle ? 'Botón A: Turbo' : 'Botón A: Saltar'}
+                aria-label="Botón A: Saltar"
                 onPointerDown={(e) => {
+                  e.stopPropagation();
                   if (aPtrRef.current !== null) return;
                   aPtrRef.current = e.pointerId;
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
                   setAPressed(true);
-                  if (hud.inVehicle) simRef.current?.setTouchSprint(true);
-                  else simRef.current?.setTouchJump(true);
+                  simRef.current?.setTouchJump(true);
                 }}
-                onPointerUp={(e) => {
-                  if (aPtrRef.current !== e.pointerId) return;
-                  aPtrRef.current = null;
-                  setAPressed(false);
-                  simRef.current?.setTouchSprint(false);
-                  simRef.current?.setTouchJump(false);
-                }}
-                onPointerCancel={(e) => {
-                  if (aPtrRef.current !== e.pointerId) return;
-                  aPtrRef.current = null;
-                  setAPressed(false);
-                  simRef.current?.setTouchSprint(false);
-                  simRef.current?.setTouchJump(false);
-                }}
-                className={`absolute left-1/2 bottom-0 -translate-x-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform ${
+                onPointerUp={(e) => releaseA(e.pointerId)}
+                onPointerCancel={(e) => releaseA(e.pointerId)}
+                onLostPointerCapture={() => releaseA()}
+                className={`absolute left-1/2 bottom-0 -translate-x-1/2 w-9 h-9 sm:w-11 sm:h-11 rounded-full border-2 font-black flex flex-col items-center justify-center shadow-lg touch-none transition-transform cursor-pointer ${
                   aPressed
                     ? 'bg-[#22c55e] border-white text-[#07140c] scale-90'
                     : 'bg-[#0b2314]/95 border-[#22c55e] text-[#4ade80]'
                 }`}
               >
-                <span className="text-xs sm:text-sm leading-none">A</span>
-                <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5">
-                  {hud.inVehicle ? 'Turbo' : 'Saltar'}
+                <span className="text-xs sm:text-sm leading-none pointer-events-none">A</span>
+                <span className="text-[6px] sm:text-[7px] font-bold opacity-85 leading-none mt-0.5 pointer-events-none">
+                  Saltar
                 </span>
               </button>
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Bottom-left collapsible controls dock */}
-      <div className="fixed bottom-2.5 left-2.5 z-30 flex flex-col items-start gap-2 pointer-events-none">
+      {/* Safe-area positioned dock & weapon/vehicle readout */}
+      <div className="fixed inset-2.5 sm:inset-3.5 z-30 pointer-events-none">
+        {/* Collapsible controls dock + Bajar/Subir/Sirena/Arrestar */}
+        {!dockPos.hidden && (
+        <div
+          style={placedStyle(dockPos, hs, ho, 31)}
+          className="flex flex-col items-start gap-2 pointer-events-none"
+        >
         {dockOpen && (
-          <div className="bg-[#0b1014]/94 border border-white/15 rounded-md p-3 w-[min(92vw,395px)] pointer-events-auto flex flex-col gap-3">
+          <div className="gtm-scroll hud-surface border border-white/15 p-2.5 sm:p-3 w-[min(92vw,395px)] max-h-[68dvh] overflow-y-auto pointer-events-auto flex flex-col gap-2.5 sm:gap-3">
             <div>
               <div className="text-[10px] font-mono uppercase tracking-[0.16em] text-[#eef2f5]/60 mb-1.5">
                 Hora del día
@@ -1439,7 +1642,7 @@ export function Game3DView({
 
             <div className="text-[10px] text-[#eef2f5]/60 border-t border-white/10 pt-2 flex flex-wrap gap-x-3 gap-y-1">
               <span><strong className="text-[#eef2f5] font-mono">Click / G</strong> Disparar</span>
-              <span><strong className="text-[#eef2f5] font-mono">Arrastrar</strong> Cámara</span>
+              <span><strong className="text-[#eef2f5] font-mono">Arrastrar / Pellizcar</strong> Cámara</span>
               <span><strong className="text-[#eef2f5] font-mono">C</strong> Cámara Libre</span>
               <span><strong className="text-[#eef2f5] font-mono">Rueda / +-</strong> Zoom</span>
               <span><strong className="text-[#eef2f5] font-mono">WASD</strong> Mover / Volar</span>
@@ -1451,36 +1654,106 @@ export function Game3DView({
           </div>
         )}
 
-        <div className="flex items-center gap-2 pointer-events-auto">
+        <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto max-w-[68vw]">
           <button
             type="button"
             onClick={() => setDockOpen((prev) => !prev)}
-            className="flex items-center gap-1.5 bg-[#0b1014]/90 hover:bg-[#172128] border border-white/15 rounded-md px-3 py-1.5 text-xs font-semibold text-[#eef2f5] transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 hud-surface hover:bg-[#172128] border border-white/15 px-3 py-1.5 text-xs font-semibold text-[#eef2f5] transition-colors cursor-pointer"
           >
             {dockOpen ? <ChevronDown className="w-3.5 h-3.5 text-[#f5b841]" /> : <ChevronUp className="w-3.5 h-3.5 text-[#f5b841]" />}
             {dockOpen ? 'Ocultar' : 'Zonas'}
           </button>
 
-          {!hud.inVehicle && hud.nearbyVehicle && (
+          {hud.inVehicle ? (
+            <>
+              <button
+                type="button"
+                {...fastTap('dock-exit', () => simRef.current?.toggleVehicle())}
+                className="flex items-center gap-1.5 bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer shadow touch-none"
+              >
+                <Car className="w-3.5 h-3.5 pointer-events-none" />
+                <span className="pointer-events-none">Bajar</span>
+              </button>
+              <button
+                type="button"
+                {...fastTap('dock-siren', () => simRef.current?.toggleSiren())}
+                title="Sirena (J)"
+                className={`flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-bold border transition-colors cursor-pointer touch-none ${
+                  hud.sirenOn
+                    ? 'bg-[#ff595e] border-white text-white'
+                    : 'bg-[#0b1014]/92 border-white/20 text-[#eef2f5]'
+                }`}
+              >
+                <Siren className="w-3.5 h-3.5 pointer-events-none" />
+                <span className="pointer-events-none">Sirena</span>
+              </button>
+            </>
+          ) : hud.nearbyVehicle ? (
             <button
               type="button"
-              onClick={() => simRef.current?.toggleVehicle()}
-              className="flex items-center gap-1.5 bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer"
+              {...fastTap('dock-enter', () => simRef.current?.toggleVehicle())}
+              className="flex items-center gap-1.5 bg-[#f5b841] hover:bg-[#ffca5c] text-[#0b1014] rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer shadow touch-none"
             >
-              <Car className="w-3.5 h-3.5" />
-              {hud.nearbyVehicle}
+              <Car className="w-3.5 h-3.5 pointer-events-none" />
+              <span className="pointer-events-none">Subir: {hud.nearbyVehicle}</span>
+            </button>
+          ) : null}
+
+          {hud.arrestTarget && (
+            <button
+              type="button"
+              {...fastTap('dock-arrest', () => simRef.current?.interactOrArrest())}
+              className="flex items-center gap-1.5 bg-[#0f2938]/95 hover:bg-[#174057] border border-[#48c6ff]/70 text-[#7dd3fc] rounded-md px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer shadow touch-none"
+            >
+              <Shield className="w-3.5 h-3.5 pointer-events-none" />
+              <span className="pointer-events-none">{hud.arrestTarget.cuffed ? 'Remitir' : 'Arrestar'}</span>
             </button>
           )}
+          </div>
         </div>
-      </div>
+        )}
 
-      {/* Bottom-right compact weapon/vehicle readout */}
-      <div className="fixed bottom-2.5 right-2.5 z-30 bg-[#0b1014]/92 border border-white/15 rounded-md px-3 py-1.5 pointer-events-auto">
+      {/* Compact weapon / vehicle readout */}
+      {!readoutPos.hidden && (
+        <div
+          style={placedStyle(readoutPos, hs, ho, 31)}
+          className="hud-surface border border-white/15 px-3 py-1.5 pointer-events-auto"
+        >
         {hud.inVehicle ? (
-          <div className="flex items-center gap-2.5">
-            <span className="px-1.5 py-0.5 rounded bg-[#f5b841]/20 border border-[#f5b841]/50 text-[#f5b841] font-mono font-bold text-xs leading-none">
-              {hud.vehicleGear}
-            </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => simRef.current?.toggleTransmission()}
+              title="Cambiar transmisión Automática / Manual (T)"
+              className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] leading-none cursor-pointer border ${
+                hud.vehicleTrans === 'manual'
+                  ? 'bg-[#f5b841] border-[#fde68a] text-[#0b1014]'
+                  : 'bg-[#172128] border-white/15 text-[#7dd3fc]'
+              }`}
+            >
+              {hud.vehicleTrans === 'manual' ? 'MAN' : 'AUTO'}
+            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => simRef.current?.shiftGear(-1)}
+                title="Bajar cambio ([)"
+                className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-xs font-mono font-bold leading-none cursor-pointer"
+              >
+                -
+              </button>
+              <span className="px-1.5 py-0.5 rounded bg-[#f5b841]/20 border border-[#f5b841]/50 text-[#f5b841] font-mono font-bold text-xs leading-none">
+                {hud.vehicleGear}
+              </span>
+              <button
+                type="button"
+                onClick={() => simRef.current?.shiftGear(1)}
+                title="Subir cambio (])"
+                className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-xs font-mono font-bold leading-none cursor-pointer"
+              >
+                +
+              </button>
+            </div>
             <div className="flex items-baseline gap-1">
               <span className="font-display font-bold text-xl leading-none tabular-nums text-[#eef2f5]">
                 {hud.speedKmh}
@@ -1609,7 +1882,29 @@ export function Game3DView({
             </div>
           </div>
         )}
+        </div>
+      )}
       </div>
+
+      {freeRoamOpen && (
+        <FreeRoamHubModal
+          mode="3d"
+          money={hud.money}
+          activeMissionTitle={hud.activeMission?.title ?? null}
+          activeMissionStep={hud.activeMission?.step ?? null}
+          activeMissionTimer={hud.activeMission?.timer ?? null}
+          onStartMission={(def) => simRef.current?.startFreeRoamMission(def)}
+          onCancelMission={() => simRef.current?.cancelActiveMission()}
+          onTeleport={(tx, ty) => {
+            simRef.current?.teleportToTile(tx, ty);
+            setFreeRoamOpen(false);
+          }}
+          onGrantMoney={(amt, reason) =>
+            simRef.current?.grantFreeRoamReward(amt, reason)
+          }
+          onClose={() => setFreeRoamOpen(false)}
+        />
+      )}
     </div>
   );
 }

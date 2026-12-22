@@ -12,6 +12,7 @@
   #root {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -43,11 +44,27 @@
   padding-left: max(12px, env(safe-area-inset-left));
 }
 
+:root {
+  --gtm-accent: #f5b841;
+  --gtm-hud-radius: 8px;
+}
+
+html[data-hud-radius='recto'] {
+  --gtm-hud-radius: 2px;
+}
+html[data-hud-radius='suave'] {
+  --gtm-hud-radius: 8px;
+}
+html[data-hud-radius='redondo'] {
+  --gtm-hud-radius: 16px;
+}
+
 .hud-surface {
   background: rgba(11, 16, 20, 0.78);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--gtm-hud-radius);
 }
 
 .hud-surface-strong {
@@ -55,6 +72,31 @@
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: var(--gtm-hud-radius);
+}
+
+html[data-hud-style='solido'] .hud-surface {
+  background: rgba(8, 12, 16, 0.96);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: color-mix(in srgb, var(--gtm-accent) 40%, rgba(255, 255, 255, 0.2));
+}
+
+html[data-hud-style='minimal'] .hud-surface {
+  background: rgba(8, 12, 16, 0.28);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.gtm-accent-text {
+  color: var(--gtm-accent);
+}
+.gtm-accent-border {
+  border-color: var(--gtm-accent);
+}
+.gtm-accent-bg {
+  background-color: var(--gtm-accent);
 }
 
 /* Crisp custom scrollbars inside panels */

@@ -56,8 +56,8 @@ export function StoryModeHubModal({
     const line = selectedChapter.cutscene[cutsceneIdx];
     const isLast = cutsceneIdx >= selectedChapter.cutscene.length - 1;
     return (
-      <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/82 p-4 sm:p-8">
-        <div className="mx-auto w-full max-w-2xl rounded-xl border border-white/15 bg-[#0b1014] p-5 sm:p-6 shadow-2xl">
+      <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/82 p-3 sm:p-6 [@media(max-height:520px)]:p-2.5 overflow-y-auto">
+        <div className="mx-auto w-full max-w-2xl rounded-xl border border-white/15 bg-[#0b1014] p-4 sm:p-6 [@media(max-height:520px)]:p-3.5 shadow-2xl">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10">
             <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-[0.18em] text-[#f5b841]">
               <Film className="w-4 h-4" />
@@ -84,8 +84,8 @@ export function StoryModeHubModal({
           </div>
 
           {line && (
-            <div className="py-5">
-              <div className="flex items-center gap-2 mb-2">
+            <div className="py-4 [@media(max-height:520px)]:py-2.5">
+              <div className="flex items-center gap-2 mb-1.5">
                 <span
                   className="inline-block w-2.5 h-2.5 rounded-full"
                   style={{ backgroundColor: line.color }}
@@ -94,7 +94,7 @@ export function StoryModeHubModal({
                   {line.speaker}
                 </span>
               </div>
-              <p className="text-base sm:text-lg leading-relaxed text-[#eef2f5] font-medium">
+              <p className="text-sm sm:text-lg [@media(max-height:520px)]:text-sm leading-relaxed text-[#eef2f5] font-medium">
                 “{line.text}”
               </p>
             </div>
@@ -132,18 +132,18 @@ export function StoryModeHubModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-5">
-      <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-xl bg-[#0b1014] border border-white/15 text-[#eef2f5] shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4">
+      <div className="w-full max-w-3xl max-h-[94dvh] flex flex-col rounded-xl bg-[#0b1014] border border-white/15 text-[#eef2f5] shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-white/10 bg-[#111920]">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 sm:py-3.5 border-b border-white/10 bg-[#111920] shrink-0">
           <div>
             <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#f5b841]" />
-              <h2 className="font-display text-2xl font-extrabold tracking-tight text-[#eef2f5]">
+              <Sparkles className="w-4 h-4 text-[#f5b841] shrink-0" />
+              <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-[#eef2f5] leading-none">
                 Modo Historia · Crónicas de Madera
               </h2>
             </div>
-            <p className="text-[11px] text-[#eef2f5]/65 mt-0.5">
+            <p className="text-[10px] sm:text-[11px] text-[#eef2f5]/65 mt-0.5 [@media(max-height:520px)]:hidden">
               Campaña tranquila con 3 protagonistas propios · Tu personaje creado sigue aparte en Modo Libre
             </p>
           </div>
@@ -151,14 +151,14 @@ export function StoryModeHubModal({
             type="button"
             onClick={onClose}
             aria-label="Cerrar"
-            className="p-1.5 rounded-md hover:bg-white/10 text-[#eef2f5]/75 hover:text-white cursor-pointer"
+            className="p-1.5 rounded-md hover:bg-white/10 text-[#eef2f5]/75 hover:text-white cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="gtm-scroll flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+        <div className="gtm-scroll flex-1 overflow-y-auto p-3 sm:p-5 space-y-3.5 sm:space-y-5">
           {/* 3 Protagonists Switch Strip */}
           <div>
             <div className="flex items-center justify-between mb-2">
@@ -321,8 +321,8 @@ export function StoryCompleteModal({
   onExitToFreePlay,
 }: StoryCompleteModalProps) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="w-full max-w-md rounded-xl border border-[#f5b841]/55 bg-[#0b1014] p-6 text-[#eef2f5] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 overflow-y-auto">
+      <div className="w-full max-w-md max-h-[94dvh] overflow-y-auto rounded-xl border border-[#f5b841]/55 bg-[#0b1014] p-4 sm:p-6 text-[#eef2f5] shadow-2xl">
         <div className="text-xs font-mono uppercase tracking-[0.2em] text-[#38d36e]">
           Capítulo {chapter.number} completado
         </div>

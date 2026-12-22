@@ -35,6 +35,7 @@ import {
   WH,
   WW,
 } from './data';
+import { FreeRoamMissionDef, recordMissionCompletion } from './freeRoam';
 import {
   BuildingInterior,
   buildBuildingInterior,
@@ -243,6 +244,8 @@ export class GameEngine {
   private touchFire = false;
   private touchBrake = false;
   private touchSprint = false;
+  private pedalGas = false;
+  private pedalBrake = false;
   private gpMove = { x: 0, y: 0 };
   private gpAim = { x: 0, y: 0 };
   private gpFire = false;
@@ -255,6 +258,8 @@ export class GameEngine {
   private onPanel: (p: PanelState | null) => void;
   private onOpenFullMap: () => void;
   private onCloseAllOverlays?: () => void;
+  private onOpenFreeRoam?: () => void;
+  private onOpenUpdate?: () => void;
 
   // Bound event listeners
   private onKeyDownBound: (e: KeyboardEvent) => void;
@@ -274,6 +279,8 @@ export class GameEngine {
       onPanel: (p: PanelState | null) => void;
       onOpenFullMap: () => void;
       onCloseAllOverlays?: () => void;
+      onOpenFreeRoam?: () => void;
+      onOpenUpdate?: () => void;
     }
   ) {
     this.canvas = canvas;
@@ -282,6 +289,8 @@ export class GameEngine {
     this.onPanel = callbacks.onPanel;
     this.onOpenFullMap = callbacks.onOpenFullMap;
     this.onCloseAllOverlays = callbacks.onCloseAllOverlays;
+    this.onOpenFreeRoam = callbacks.onOpenFreeRoam;
+    this.onOpenUpdate = callbacks.onOpenUpdate;
 
     this.cfg = this.loadConfig();
     this.world = generateWorld();
@@ -355,6 +364,31 @@ export class GameEngine {
     return this.player.role === 'pol' || this.player.role === 'mil' || this.player.onDuty;
   }
 
+  private isFriendlySecurity(e: Enemy): boolean {
+    return this.isSecurityForcePlayer() && (e.faction === 'pol' || e.faction === 'mil');
+  }
+
+  private findNearestAimTarget(maxRange = 215): Enemy | null {
+    const p = this.player;
+    let best: Enemy | null = null;
+    let bestScore = Infinity;
+    for (const e of this.enemies) {
+      if (e.dead || e.detained || e.cuffed) continue;
+      if (this.isFriendlySecurity(e)) continue;
+      const dist = Math.hypot(e.x - p.x, e.y - p.y);
+      if (dist > maxRange) continue;
+      const hasSight = this.hasLos(p.x, p.y, e.x, e.y);
+      const isHostile = e.faction === 'bandit' || e.faction === 'sierra';
+      // Prefer targets with clear line of sight, and prioritize bandits/sierra over pol/mil (for civilians)
+      const score = dist + (hasSight ? 0 : 120) + (isHostile ? 0 : 60);
+      if (score < bestScore) {
+        bestScore = score;
+        best = e;
+      }
+    }
+    return best;
+  }
+
   private isAiming(): boolean {
     return !this.player.veh && !this.player.dead && (this.aimToggle || this.rightMouseDown);
   }
@@ -366,19 +400,12 @@ export class GameEngine {
     }
     this.aimToggle = !this.aimToggle;
     if (this.aimToggle) {
-      const hostiles = this.enemies
-        .filter(
-          (e) =>
-            !e.dead &&
-            !e.detained &&
-            !(this.isSecurityForcePlayer() && (e.faction === 'pol' || e.faction === 'mil')) &&
-            Math.hypot(e.x - this.player.x, e.y - this.player.y) < 195
-        )
-        .sort((a, b) => Math.hypot(a.x - this.player.x, a.y - this.player.y) - Math.hypot(b.x - this.player.x, b.y - this.player.y));
-      if (hostiles.length) {
-        this.lockTarget = hostiles[0];
-        this.toast(`Apuntando: ${hostiles[0].name || 'Objetivo'}`, 'info');
+      const target = this.findNearestAimTarget(215);
+      if (target) {
+        this.lockTarget = target;
+        this.toast(`Apuntando: ${target.name || 'Objetivo'}`, 'info');
       } else {
+        this.lockTarget = null;
         this.toast('Modo apuntar activado', 'info');
       }
     } else {
@@ -562,6 +589,109 @@ export class GameEngine {
     this.pushHud();
   }
 
+  public startFreeRoamMission(def: FreeRoamMissionDef) {
+    if (this.mode !== 'playing') {
+      if (this.hasSave()) this.continueGame();
+      else this.startNewGame();
+    }
+    this.closePanel();
+    this.player.inHome = false;
+    this.player.insideBuildingId = -1;
+    if (def.teleportStart) {
+      this.player.veh = null;
+      this.player.x = def.startTile.tx * T + 8;
+      this.player.y = def.startTile.ty * T + 8;
+      this.camX = this.player.x - this.viewW / 2;
+      this.camY = this.player.y - this.viewH / 2;
+    }
+    if (def.spawnVehicle) {
+      const car = this.spawnVehicle(
+        def.spawnVehicle,
+        this.player.x + 18,
+        this.player.y + 8,
+        0,
+        true,
+        `${def.title.split(' ')[0]} · Vehículo`
+      );
+      this.player.veh = car;
+    }
+    const first = def.checkpoints[0];
+    const tx = first.tx * T + 8;
+    const ty = first.ty * T + 8;
+    if (def.type === 'combat') {
+      const count = def.enemyCount ?? 3;
+      for (let i = 0; i < count; i++) {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2;
+        this.spawnEnemy(
+          'bandit',
+          tx + Math.cos(ang) * 28,
+          ty + Math.sin(ang) * 28,
+          def.enemyLabel || 'Sospechoso armado'
+        );
+      }
+    }
+    this.activeJob = {
+      id: `fr_${def.id}_${Date.now()}`,
+      title: def.title,
+      desc: def.checkpoints.length > 1 ? `Siguiente: ${first.label}` : def.desc,
+      tx,
+      ty,
+      reward: def.reward,
+      kind: def.type === 'combat' ? 'clear' : def.type === 'delivery' ? 'deliver' : 'go',
+      timer: def.timerSec,
+      missionType: def.type,
+      checkpoints: def.checkpoints,
+      stepIndex: 0,
+      checkpointBonus: def.checkpointBonus,
+      elapsed: 0,
+    };
+    this.audio.playAlert();
+    this.toast(`¡En marcha! ${def.title}`, 'warn');
+    this.pushHud();
+  }
+
+  public cancelActiveJob() {
+    if (!this.activeJob) return;
+    this.activeJob = null;
+    this.toast('Actividad cancelada', 'info');
+    this.pushHud();
+  }
+
+  public grantFreeRoamReward(amount: number, reason: string) {
+    if (amount >= 0) {
+      this.inv.money += amount;
+      this.audio.playCoin();
+      this.addFloating(this.player.x, this.player.y - 14, `+$${amount}`, '#38d36e');
+      this.toast(`${reason} (+$${amount})`, 'good');
+    } else {
+      const spend = Math.min(this.inv.money, Math.abs(amount));
+      this.inv.money -= spend;
+      this.toast(`${reason} (-$${spend})`, 'warn');
+    }
+    this.saveGame(true);
+    this.pushHud();
+  }
+
+  public teleportToTile(tx: number, ty: number, label: string) {
+    if (this.mode !== 'playing') return;
+    this.player.inHome = false;
+    this.player.insideBuildingId = -1;
+    const x = tx * T + 8;
+    const y = ty * T + 8;
+    if (this.player.veh) {
+      this.player.veh.x = x;
+      this.player.veh.y = y;
+      this.player.veh.v = 0;
+    }
+    this.player.x = x;
+    this.player.y = y;
+    this.camX = this.player.x - this.viewW / 2;
+    this.camY = this.player.y - this.viewH / 2;
+    this.audio.playUi();
+    this.toast(`Viajaste a ${label}`, 'info');
+    this.pushHud();
+  }
+
   public exitStoryToFreePlay(targetMode: 'title' | 'playing' = 'playing') {
     this.storySession = null;
     if (targetMode === 'title') {
@@ -625,6 +755,15 @@ export class GameEngine {
     }
   }
 
+  public setPedalInput(gas: boolean, brake: boolean) {
+    this.pedalGas = gas;
+    this.pedalBrake = brake;
+    if (gas || brake) {
+      this.mouseAimActive = false;
+      this.mouseDown = false;
+    }
+  }
+
   public triggerAction(action: string) {
     this.audio.unlock();
     if (action === 'use') this.interact();
@@ -644,6 +783,7 @@ export class GameEngine {
     else if (action === 'trans') this.toggleTransmission();
     else if (action === 'gearUp') this.shiftGear(1);
     else if (action === 'gearDown') this.shiftGear(-1);
+    else if (action.startsWith('setGear:')) this.setVehicleGear(Number(action.slice(8)));
     else if (action === 'radio') this.cycleRadio();
     else if (action === 'nextSong') this.nextRadioSong();
     else if (action === 'radioMenu') this.openRadioPanel();
@@ -688,6 +828,8 @@ export class GameEngine {
       this.touchFire = false;
       this.touchBrake = false;
       this.touchSprint = false;
+      this.pedalGas = false;
+      this.pedalBrake = false;
       this.audio.updateEngine(false, 0, 0);
     } else {
       this.lastTs = performance.now();
@@ -1766,14 +1908,21 @@ export class GameEngine {
         this.isSolidTile(p.x, p.y + 9) ||
         this.isSolidTile(p.x, p.y - 9));
 
-    // Clear invalid lockTarget (dead, detained, or friendly security force)
+    // Clear invalid lockTarget (dead, detained, cuffed, friendly security force, or out of range)
     if (
       this.lockTarget &&
       (this.lockTarget.dead ||
         this.lockTarget.detained ||
-        (this.isSecurityForcePlayer() && (this.lockTarget.faction === 'pol' || this.lockTarget.faction === 'mil')))
+        this.lockTarget.cuffed ||
+        this.isFriendlySecurity(this.lockTarget) ||
+        Math.hypot(this.lockTarget.x - p.x, this.lockTarget.y - p.y) > 235)
     ) {
       this.lockTarget = null;
+    }
+
+    // Auto-acquire nearest valid target continuously while aiming
+    if (this.isAiming() && !this.lockTarget) {
+      this.lockTarget = this.findNearestAimTarget(215);
     }
 
     // Aim angle (lock target > right stick > mouse > movement)
@@ -1800,24 +1949,32 @@ export class GameEngine {
     const p = this.player;
     p.flash = Math.max(0, p.flash - dt);
 
-    const throttle =
+    let throttle =
       (this.keys.has(this.cfg.keys.up) || this.keys.has('ArrowUp') ? 1 : 0) -
       (this.keys.has(this.cfg.keys.down) || this.keys.has('ArrowDown') ? 1 : 0) -
       this.touchMove.y -
       this.gpMove.y;
+    if (v.trans === 'auto') {
+      if (this.pedalGas && !this.pedalBrake) throttle = Math.max(throttle, 1);
+      else if (this.pedalBrake && !this.pedalGas) throttle = Math.min(throttle, -1);
+    } else if (this.pedalGas && !this.pedalBrake) {
+      throttle = 1;
+    }
     const steerIn =
       (this.keys.has(this.cfg.keys.right) || this.keys.has('ArrowRight') ? 1 : 0) -
       (this.keys.has(this.cfg.keys.left) || this.keys.has('ArrowLeft') ? 1 : 0) +
       this.touchMove.x +
       this.gpMove.x;
     const handbrake = this.keys.has('Space') || this.touchBrake || this.gpBrake;
+    const pedalStop = v.trans === 'manual' && this.pedalBrake;
     const nitroPressed =
       (this.keys.has(this.cfg.keys.sprint) || this.touchSprint || this.gpSprint) &&
       v.nitro > 4 &&
-      throttle > 0.1;
+      throttle > 0.1 &&
+      v.gear !== 0;
 
     v.steer = clamp(steerIn, -1, 1);
-    v.brake = handbrake || (throttle < -0.1 && v.v > 8);
+    v.brake = handbrake || pedalStop || (throttle < -0.1 && v.v > 8);
 
     const tHere = this.world.tt(Math.floor(v.x / T), Math.floor(v.y / T));
     const inWater = tHere === 6;
@@ -1827,7 +1984,29 @@ export class GameEngine {
     const maxSpd = nitroPressed ? gearCap * 1.32 : gearCap;
 
     if (v.fuel > 0) {
-      if (throttle > 0.05) {
+      if (v.trans === 'manual') {
+        if (pedalStop) {
+          v.v *= Math.exp(-5.8 * dt);
+          if (Math.abs(v.v) < 2) v.v = 0;
+        } else if (throttle > 0.05) {
+          if (v.gear === -1) {
+            v.v = Math.max(-58 * v.mul, v.v - 105 * clamp(throttle, 0, 1) * dt);
+            v.fuel = Math.max(0, v.fuel - dt * 0.38);
+          } else if (v.gear === 0) {
+            v.v *= Math.exp(-2.1 * dt);
+            if (Math.abs(v.v) < 2) v.v = 0;
+          } else {
+            const accel = (nitroPressed ? 210 : 128) * v.mul;
+            v.v = Math.min(maxSpd, v.v + accel * clamp(throttle, 0, 1) * dt);
+            v.fuel = Math.max(0, v.fuel - dt * (nitroPressed ? 1.4 : 0.52));
+          }
+        } else if (throttle < -0.05) {
+          v.v = Math.max(-55 * v.mul, v.v - 150 * dt);
+        } else {
+          v.v *= Math.exp(-2.1 * dt);
+          if (Math.abs(v.v) < 2) v.v = 0;
+        }
+      } else if (throttle > 0.05) {
         const accel = (nitroPressed ? 210 : 128) * v.mul;
         v.v = Math.min(maxSpd, v.v + accel * clamp(throttle, 0, 1) * dt);
         v.fuel = Math.max(0, v.fuel - dt * (nitroPressed ? 1.4 : 0.52));
@@ -3281,6 +3460,16 @@ export class GameEngine {
     v.trans = 'manual';
     v.gear = clamp(v.gear + dir, -1, 5);
     this.audio.playUi();
+    this.pushHud();
+  }
+
+  public setVehicleGear(gear: number) {
+    const v = this.player.veh;
+    if (!v) return;
+    v.trans = 'manual';
+    v.gear = clamp(Math.round(gear), -1, 5);
+    this.audio.playUi();
+    this.pushHud();
   }
 
   private cycleRadio() {
@@ -3375,10 +3564,19 @@ export class GameEngine {
         (e) =>
           !e.dead &&
           !e.detained &&
-          !(this.isSecurityForcePlayer() && (e.faction === 'pol' || e.faction === 'mil')) &&
+          !e.cuffed &&
+          !this.isFriendlySecurity(e) &&
           Math.hypot(e.x - this.player.x, e.y - this.player.y) < 220
       )
-      .sort((a, b) => Math.hypot(a.x - this.player.x, a.y - this.player.y) - Math.hypot(b.x - this.player.x, b.y - this.player.y));
+      .sort((a, b) => {
+        const ha = a.faction === 'bandit' || a.faction === 'sierra' ? 0 : 60;
+        const hb = b.faction === 'bandit' || b.faction === 'sierra' ? 0 : 60;
+        return (
+          Math.hypot(a.x - this.player.x, a.y - this.player.y) +
+          ha -
+          (Math.hypot(b.x - this.player.x, b.y - this.player.y) + hb)
+        );
+      });
     if (!cands.length) {
       this.lockTarget = null;
       this.toast('Sin objetivos cercanos', 'info');
@@ -3578,17 +3776,19 @@ export class GameEngine {
   private updateActiveJob(dt: number) {
     const j = this.activeJob;
     if (!j) return;
+    j.elapsed = (j.elapsed || 0) + dt;
     if (j.timer != null) {
       j.timer -= dt;
       if (j.timer <= 0) {
         this.toast('Se agotó el tiempo de la misión', 'bad');
         this.activeJob = null;
+        this.pushHud();
         return;
       }
     }
     if (j.kind === 'clear') {
       const rem = this.enemies.filter(
-        (q) => !q.dead && !q.detained && !q.cuffed && q.faction === 'bandit' && Math.hypot(q.x - j.tx, q.y - j.ty) < 180
+        (q) => !q.dead && !q.detained && !q.cuffed && q.faction === 'bandit' && Math.hypot(q.x - j.tx, q.y - j.ty) < 220
       );
       if (rem.length === 0) {
         this.completeJob();
@@ -3596,7 +3796,26 @@ export class GameEngine {
       }
     }
     const d = Math.hypot(this.player.x - j.tx, this.player.y - j.ty);
-    if ((j.kind === 'go' || j.kind === 'deliver' || j.kind === 'inspect') && d < 36) {
+    const hitRadius = j.missionType === 'race' || j.missionType === 'tour' || j.missionType === 'taxi' || j.missionType === 'delivery' ? 44 : 36;
+    if ((j.kind === 'go' || j.kind === 'deliver' || j.kind === 'inspect') && d < hitRadius) {
+      if (j.checkpoints && j.checkpoints.length > 1) {
+        const nextIdx = (j.stepIndex ?? 0) + 1;
+        if (nextIdx < j.checkpoints.length) {
+          j.stepIndex = nextIdx;
+          const cp = j.checkpoints[nextIdx];
+          j.tx = cp.tx * T + 8;
+          j.ty = cp.ty * T + 8;
+          j.desc = `Siguiente: ${cp.label}`;
+          if (j.checkpointBonus && j.checkpointBonus > 0) {
+            this.inv.money += j.checkpointBonus;
+            this.addFloating(this.player.x, this.player.y - 14, `+$${j.checkpointBonus}`, '#f5b841');
+          }
+          this.audio.playCoin();
+          this.toast(`Punto ${nextIdx}/${j.checkpoints.length}: ${cp.label}`, 'good');
+          this.pushHud();
+          return;
+        }
+      }
       this.completeJob();
     }
   }
@@ -3615,11 +3834,27 @@ export class GameEngine {
       return;
     }
     this.inv.money += j.reward;
-    this.addXp(55);
+    this.addXp(j.missionType === 'combat' ? 85 : 60);
+    if (
+      j.missionType === 'race' ||
+      j.missionType === 'taxi' ||
+      j.missionType === 'delivery' ||
+      j.missionType === 'combat' ||
+      j.missionType === 'treasure' ||
+      j.missionType === 'tour'
+    ) {
+      recordMissionCompletion(
+        j.missionType,
+        j.reward,
+        j.elapsed,
+        j.checkpoints?.length ?? 1
+      );
+    }
     this.audio.playCoin();
     this.addFloating(this.player.x, this.player.y - 14, `+$${j.reward}`, '#38d36e');
-    this.toast(`Completado: ${j.title} (+$${j.reward})`, 'good');
+    this.toast(`¡Completado! ${j.title} (+$${j.reward})`, 'good');
     this.activeJob = null;
+    this.saveGame(true);
     this.pushHud();
   }
 
@@ -4673,6 +4908,15 @@ export class GameEngine {
       subtitle: `${this.posts.length} publicaciones · ${this.world.zoneNameAt(this.player.x, this.player.y)}`,
       options: [
         {
+          label: 'Misiones y Tiempo Libre',
+          sublabel: 'Carreras, taxi, repartos, pesca, dados y retos',
+          variant: 'primary',
+          onClick: () => {
+            this.closePanel();
+            this.onOpenFreeRoam?.();
+          },
+        },
+        {
           label: 'Walkie-Talkie · Refuerzos y Arrestos',
           sublabel: 'Pedir patrulla, soldados o misiones oficiales',
           variant: 'accent',
@@ -4950,6 +5194,15 @@ export class GameEngine {
           },
         },
         {
+          label: 'Actualizaciones del juego y APK',
+          sublabel: 'Busca nueva versión web o descarga el último APK',
+          variant: 'accent',
+          onClick: () => {
+            this.closePanel();
+            this.onOpenUpdate?.();
+          },
+        },
+        {
           label: 'Guardar partida',
           variant: 'primary',
           onClick: () => {
@@ -5126,6 +5379,11 @@ export class GameEngine {
             distM: jobDist,
             reward: this.activeJob.reward,
             timer: this.activeJob.timer != null ? Math.ceil(this.activeJob.timer) : undefined,
+            step:
+              this.activeJob.checkpoints && this.activeJob.checkpoints.length > 1
+                ? `${(this.activeJob.stepIndex ?? 0) + 1}/${this.activeJob.checkpoints.length}`
+                : undefined,
+            missionType: this.activeJob.missionType,
           }
         : null,
       waypoint: this.waypoint ? { x: this.waypoint.x, y: this.waypoint.y, distM: wpDist } : null,

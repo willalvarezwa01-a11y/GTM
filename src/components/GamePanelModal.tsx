@@ -9,16 +9,16 @@ interface GamePanelModalProps {
 export function GamePanelModal({ panel, onClose }: GamePanelModalProps) {
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-2 sm:p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="hud-surface-strong animate-fade-up w-full max-w-md rounded-lg overflow-hidden shadow-2xl"
+        className="hud-surface-strong animate-fade-up w-full max-w-md max-h-[94dvh] flex flex-col rounded-lg overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-white/10 px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-white/10 px-4 py-2.5 sm:py-4 shrink-0">
           <div className="min-w-0">
-            <h2 className="font-display text-2xl font-bold tracking-tight text-[#eef2f5] leading-tight">
+            <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#eef2f5] leading-tight">
               {panel.title}
             </h2>
             {panel.subtitle && (
@@ -37,7 +37,7 @@ export function GamePanelModal({ panel, onClose }: GamePanelModalProps) {
           </button>
         </div>
 
-        <div className="gtm-scroll max-h-[62vh] overflow-y-auto px-5 py-4 space-y-2">
+        <div className="gtm-scroll flex-1 overflow-y-auto px-4 py-2.5 sm:py-4 space-y-2">
           {panel.description && (
             <p className="text-xs leading-relaxed text-[#eef2f5]/78 pb-2 border-b border-white/10">
               {panel.description}
@@ -96,7 +96,7 @@ export function GamePanelModal({ panel, onClose }: GamePanelModalProps) {
           })}
         </div>
 
-        <div className="border-t border-white/10 px-5 py-3 flex justify-end">
+        <div className="border-t border-white/10 px-4 py-2 sm:py-3 flex justify-end shrink-0">
           <button
             type="button"
             onClick={onClose}

@@ -393,6 +393,11 @@ export interface ActiveJob {
   targetId?: number;
   timer?: number;
   agency?: 'pol' | 'mil';
+  missionType?: 'race' | 'taxi' | 'delivery' | 'combat' | 'treasure' | 'tour' | 'pol' | 'mil' | 'story';
+  checkpoints?: { tx: number; ty: number; label: string }[];
+  stepIndex?: number;
+  checkpointBonus?: number;
+  elapsed?: number;
 }
 
 export interface Inventory {
@@ -505,6 +510,8 @@ export interface HudSnapshot {
     distM: number;
     reward: number;
     timer?: number;
+    step?: string;
+    missionType?: string;
   };
   waypoint: null | { x: number; y: number; distM: number };
   arrestTarget: null | {

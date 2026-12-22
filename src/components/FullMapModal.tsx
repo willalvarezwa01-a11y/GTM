@@ -46,19 +46,19 @@ export function FullMapModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-2 sm:p-4 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="hud-surface-strong animate-fade-up w-full max-w-2xl rounded-lg overflow-hidden shadow-2xl"
+        className="hud-surface-strong animate-fade-up w-full max-w-2xl max-h-[95dvh] flex flex-col rounded-lg overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-3.5">
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-2 sm:py-3.5 shrink-0">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#eef2f5] leading-none">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-[#eef2f5] leading-none">
               Mapa de Ciudad Madera
             </h2>
-            <p className="mt-1 text-xs text-[#eef2f5]/65">
+            <p className="mt-0.5 text-[11px] sm:text-xs text-[#eef2f5]/65 [@media(max-height:460px)]:hidden">
               Toca cualquier punto para fijar tu GPS
             </p>
           </div>
@@ -92,15 +92,15 @@ export function FullMapModal({
           </div>
         </div>
 
-        <div className="p-4 flex flex-col items-center gap-3">
+        <div className="p-2.5 sm:p-4 flex flex-col items-center gap-2 overflow-y-auto">
           <canvas
             ref={canvasRef}
             width={660}
             height={504}
             onClick={handleMapClick}
-            className="w-auto max-w-full max-h-[62vh] aspect-[660/504] rounded border border-white/15 cursor-crosshair pixel-canvas bg-[#142019]"
+            className="w-auto max-w-full max-h-[68dvh] [@media(max-height:520px)]:max-h-[70dvh] aspect-[660/504] rounded border border-white/15 cursor-crosshair pixel-canvas bg-[#142019]"
           />
-          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-[#eef2f5]/75">
+          <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] sm:text-[11px] text-[#eef2f5]/75">
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-[#38d36e] inline-block" /> Casa</span>
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-[#ff595e] inline-block" /> Armería</span>
             <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-[#58a6ff] inline-block" /> Hospital</span>
