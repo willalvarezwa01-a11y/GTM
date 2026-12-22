@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.4.0';
-export const APP_BUILD = 14;
+export const APP_VERSION = '1.5.0';
+export const APP_BUILD = 15;
 export const DEFAULT_GITHUB_REPO = 'willalvarezwa01-a11y/GTM';
 
 const UPDATE_REPO_KEY = 'gtm_update_repo_v1';

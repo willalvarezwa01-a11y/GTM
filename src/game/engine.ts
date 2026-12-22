@@ -37,6 +37,20 @@ import {
 } from './data';
 import { FreeRoamMissionDef, recordMissionCompletion } from './freeRoam';
 import {
+  DEALER_NAMES,
+  DEALER_SPAWN_POINTS,
+  DEFAULT_MAFIA_STATE,
+  getMafiaMarketPrices,
+  getMafiaRank,
+  MAFIA_PLAZAS,
+  MAFIA_RANKS,
+  MafiaState,
+  SUBSTANCE_LIST,
+  SUBSTANCES,
+  SubstanceKey,
+  totalStashUnits,
+} from './mafia';
+import {
   BuildingInterior,
   buildBuildingInterior,
   getTrafficLightPhase,
@@ -143,6 +157,10 @@ export class GameEngine {
   private policeSupportCooldown = 0;
   private milSupportCooldown = 0;
   private arrestProgress = 0;
+  private arrestAgency: 'pol' | 'mil' = 'pol';
+  private contrabandAlertCooldown = 0;
+  private mafia: MafiaState = DEFAULT_MAFIA_STATE();
+  private mafiaEscortCooldown = 0;
   private milGateOpen = false;
 
   // Player state
@@ -368,19 +386,18 @@ export class GameEngine {
     return this.isSecurityForcePlayer() && (e.faction === 'pol' || e.faction === 'mil');
   }
 
-  private findNearestAimTarget(maxRange = 215): Enemy | null {
+  private findNearestAimTarget(maxRange = 230): Enemy | null {
     const p = this.player;
     let best: Enemy | null = null;
     let bestScore = Infinity;
     for (const e of this.enemies) {
-      if (e.dead || e.detained || e.cuffed) continue;
+      if (e.dead || e.detained || e.cuffed || e.radioFollow) continue;
       if (this.isFriendlySecurity(e)) continue;
       const dist = Math.hypot(e.x - p.x, e.y - p.y);
       if (dist > maxRange) continue;
       const hasSight = this.hasLos(p.x, p.y, e.x, e.y);
-      const isHostile = e.faction === 'bandit' || e.faction === 'sierra';
-      // Prefer targets with clear line of sight, and prioritize bandits/sierra over pol/mil (for civilians)
-      const score = dist + (hasSight ? 0 : 120) + (isHostile ? 0 : 60);
+      // 2D auto-aim strictly locks onto whoever is closest (with a small penalty only if behind a solid wall)
+      const score = dist + (hasSight ? 0 : 48);
       if (score < bestScore) {
         bestScore = score;
         best = e;
@@ -797,6 +814,7 @@ export class GameEngine {
     else if (action === 'walkie') this.openWalkiePanel();
     else if (action === 'backup') this.requestBackup();
     else if (action === 'arrest') this.tryQuickArrest();
+    else if (action === 'mafia') this.openMafiaPanel();
   }
 
   public getAudio(): GameAudio {
@@ -1075,6 +1093,7 @@ export class GameEngine {
       activeJob: this.activeJob,
       waypoint: this.waypoint,
       lockTarget: this.lockTarget && !this.lockTarget.dead ? { x: this.lockTarget.x, y: this.lockTarget.y, name: this.lockTarget.name } : null,
+      arrestProgress: this.arrestProgress > 0 ? Math.min(1, this.arrestProgress / 1.6) : 0,
       promptWorld: this.mode === 'playing' && this.nearbyAction ? { x: this.nearbyAction.x, y: this.nearbyAction.y, text: this.nearbyAction.text } : null,
       discoActive: this.discoTimer > 0 || (this.dayTimeMin / 60 >= 19 || this.dayTimeMin / 60 <= 3),
     };
@@ -1086,6 +1105,8 @@ export class GameEngine {
 
   private resetWorldState(resetCharacters: boolean) {
     this.inv = DEFAULT_INV();
+    this.mafia = DEFAULT_MAFIA_STATE();
+    this.arrestProgress = 0;
     this.stash = { a9: 30, band: 2, money: 200 };
     this.vehicles = [];
     this.enemies = [];
@@ -1317,6 +1338,12 @@ export class GameEngine {
       this.spawnEnemy('mil', (98 + i * 4) * T, 132 * T, `Soldado ${pick(NPC_LAST_NAMES)}`);
     }
 
+    // Street dealers (vendedores de contrabando) for both civil trading and police/mil arrests
+    for (let i = 0; i < DEALER_SPAWN_POINTS.length; i++) {
+      const pt = DEALER_SPAWN_POINTS[i];
+      this.spawnDealer((pt.tx + rand(-2, 2)) * T, (pt.ty + rand(-2, 2)) * T, DEALER_NAMES[i % DEALER_NAMES.length]);
+    }
+
     // Fauna: deer in Sierra & Tres Ojitos, cows/bulls in Ranch corral, dogs/cats in town, birds flying
     for (let i = 0; i < 14; i++) {
       const fx = i < 9 ? rand(12, 54) * T : rand(30, 72) * T;
@@ -1520,23 +1547,42 @@ export class GameEngine {
     return v;
   }
 
+  private spawnDealer(x: number, y: number, name?: string): Enemy {
+    const e = this.spawnEnemy('dealer', x, y, name || pick(DEALER_NAMES));
+    e.isDealer = true;
+    e.hp = 60;
+    e.mx = 60;
+    e.col = '#7e22ce';
+    e.shirt = pick(['#581c87', '#6b21a8', '#3b0764', '#4c1d95']);
+    e.pants = '#0f172a';
+    e.hat = '#f59e0b';
+    e.w = 2;
+    e.dealerStash = {
+      alcohol: 1 + ((Math.random() * 4) | 0),
+      hierba: 1 + ((Math.random() * 3) | 0),
+      polvo: Math.random() < 0.65 ? 1 + ((Math.random() * 2) | 0) : 0,
+    };
+    return e;
+  }
+
   private spawnEnemy(faction: Enemy['faction'], x: number, y: number, name?: string): Enemy {
     const isPol = faction === 'pol';
     const isMil = faction === 'mil';
+    const isDealer = faction === 'dealer';
     const e: Enemy = {
       id: this.nextId++,
       x,
       y,
-      hp: isMil ? 95 : isPol ? 80 : 55,
-      mx: isMil ? 95 : isPol ? 80 : 55,
+      hp: isMil ? 95 : isPol ? 80 : isDealer ? 60 : 55,
+      mx: isMil ? 95 : isPol ? 80 : isDealer ? 60 : 55,
       ang: rand(0, Math.PI * 2),
       faction,
-      name: name || (isPol ? 'Oficial' : isMil ? 'Soldado' : 'Sospechoso'),
-      col: isPol ? '#1f4e8c' : isMil ? '#4a5a3a' : '#7f1d1d',
-      shirt: isPol ? '#1f4e8c' : isMil ? '#4a5a3a' : pick(['#7f1d1d', '#3f3f46', '#78350f']),
+      name: name || (isPol ? 'Oficial' : isMil ? 'Soldado' : isDealer ? pick(DEALER_NAMES) : 'Sospechoso'),
+      col: isPol ? '#1f4e8c' : isMil ? '#4a5a3a' : isDealer ? '#6b21a8' : '#7f1d1d',
+      shirt: isPol ? '#1f4e8c' : isMil ? '#4a5a3a' : isDealer ? '#581c87' : pick(['#7f1d1d', '#3f3f46', '#78350f']),
       pants: isPol ? '#0f172a' : isMil ? '#2f3d23' : '#18181b',
-      hat: isPol ? '#172554' : isMil ? '#364528' : '#27272a',
-      w: isMil ? 3 : isPol ? 2 : pick([2, 4, 8]),
+      hat: isPol ? '#172554' : isMil ? '#364528' : isDealer ? '#f59e0b' : '#27272a',
+      w: isMil ? 3 : isPol ? 2 : isDealer ? 2 : pick([2, 4, 8]),
       cd: rand(0.4, 1.2),
       dead: 0,
       alert: 0,
@@ -1908,25 +1954,28 @@ export class GameEngine {
         this.isSolidTile(p.x, p.y + 9) ||
         this.isSolidTile(p.x, p.y - 9));
 
-    // Clear invalid lockTarget (dead, detained, cuffed, friendly security force, or out of range)
+    // Clear invalid lockTarget (dead, detained, cuffed, friendly security force, ally escort, or out of range)
     if (
       this.lockTarget &&
       (this.lockTarget.dead ||
         this.lockTarget.detained ||
         this.lockTarget.cuffed ||
+        this.lockTarget.radioFollow ||
         this.isFriendlySecurity(this.lockTarget) ||
-        Math.hypot(this.lockTarget.x - p.x, this.lockTarget.y - p.y) > 235)
+        Math.hypot(this.lockTarget.x - p.x, this.lockTarget.y - p.y) > 240)
     ) {
       this.lockTarget = null;
     }
 
-    // Auto-acquire nearest valid target continuously while aiming
-    if (this.isAiming() && !this.lockTarget) {
-      this.lockTarget = this.findNearestAimTarget(215);
+    const wantsFire = this.mouseDown || this.touchFire || this.gpFire || this.keys.has('Space');
+    const stickAim = Math.hypot(this.touchAim.x, this.touchAim.y) > 0.18 ? this.touchAim : Math.hypot(this.gpAim.x, this.gpAim.y) > 0.18 ? this.gpAim : null;
+
+    // 2D ONLY: Always auto-lock onto whoever is closest while aiming (or firing without manual stick aim)
+    if (this.isAiming() || (wantsFire && !stickAim && !this.mouseAimActive)) {
+      this.lockTarget = this.findNearestAimTarget(230);
     }
 
     // Aim angle (lock target > right stick > mouse > movement)
-    const stickAim = Math.hypot(this.touchAim.x, this.touchAim.y) > 0.18 ? this.touchAim : Math.hypot(this.gpAim.x, this.gpAim.y) > 0.18 ? this.gpAim : null;
     if (this.lockTarget) {
       p.ang = Math.atan2(this.lockTarget.y - p.y, this.lockTarget.x - p.x);
     } else if (stickAim) {
@@ -1938,7 +1987,6 @@ export class GameEngine {
     }
 
     // Firing
-    const wantsFire = this.mouseDown || this.touchFire || this.gpFire || this.keys.has('Space');
     if (wantsFire && p.fireCd <= 0 && p.reloadT <= 0) {
       this.fireWeapon();
     }
@@ -2404,11 +2452,26 @@ export class GameEngine {
       this.dispatchAmbulance2D(corpse);
       this.worldItems.push({ x: e.x + rand(-6, 6), y: e.y + rand(-6, 6), k: 'money', q: moneyDrop });
       if (this.lockTarget === e) this.lockTarget = null;
-      if (from === 'player' && (e.faction === 'bandit' || e.faction === 'sierra')) {
-        this.addXp(25);
+      if (from === 'player' && (e.faction === 'bandit' || e.faction === 'sierra' || e.faction === 'dealer')) {
+        this.addXp(e.faction === 'dealer' ? 35 : 25);
+        if (e.faction === 'dealer') {
+          this.mafia.rep += 18;
+          if (e.dealerStash) {
+            this.mafia.substances.alcohol += e.dealerStash.alcohol;
+            this.mafia.substances.hierba += e.dealerStash.hierba;
+            this.mafia.substances.polvo += e.dealerStash.polvo;
+            const gained = totalStashUnits(e.dealerStash);
+            if (gained > 0) this.toast(`Recuperaste ${gained} sustancia(s) de ${e.name}`, 'good');
+          }
+          if (!this.isSecurityForcePlayer()) {
+            this.raiseWanted(1, 'Ajuste de cuentas con vendedor callejero');
+          }
+        }
       }
       if (from === 'player' && this.activeJob?.kind === 'clear') {
-        const rem = this.enemies.filter((q) => !q.dead && q.faction === 'bandit' && Math.hypot(q.x - this.activeJob!.tx, q.y - this.activeJob!.ty) < 180);
+        const rem = this.enemies.filter(
+          (q) => !q.dead && (q.faction === 'bandit' || q.faction === 'dealer') && Math.hypot(q.x - this.activeJob!.tx, q.y - this.activeJob!.ty) < 180
+        );
         if (rem.length === 0) this.completeJob();
       }
     }
@@ -2736,22 +2799,73 @@ export class GameEngine {
   private updateEnemies(dt: number) {
     if (this.policeSupportCooldown > 0) this.policeSupportCooldown = Math.max(0, this.policeSupportCooldown - dt);
     if (this.milSupportCooldown > 0) this.milSupportCooldown = Math.max(0, this.milSupportCooldown - dt);
+    if (this.mafiaEscortCooldown > 0) this.mafiaEscortCooldown = Math.max(0, this.mafiaEscortCooldown - dt);
+    if (this.contrabandAlertCooldown > 0) this.contrabandAlertCooldown = Math.max(0, this.contrabandAlertCooldown - dt);
 
-    // Original player custody/arrest sequence when wanted and officer stays close on foot
-    if (this.mode === 'playing' && this.player.wanted > 0 && !this.player.veh && !this.player.dead && !this.isSecurityForcePlayer()) {
+    // Police / military spot civilian players carrying contraband
+    const carriedSub = totalStashUnits(this.mafia.substances);
+    if (
+      this.mode === 'playing' &&
+      !this.player.dead &&
+      !this.isSecurityForcePlayer() &&
+      carriedSub > 0 &&
+      this.player.wanted === 0 &&
+      this.contrabandAlertCooldown <= 0
+    ) {
+      const spotter = this.enemies.find(
+        (e) =>
+          !e.dead &&
+          !e.detained &&
+          !e.radioFollow &&
+          (e.faction === 'pol' || e.faction === 'mil') &&
+          Math.hypot(e.x - this.player.x, e.y - this.player.y) < 58 &&
+          this.hasLos(e.x, e.y, this.player.x, this.player.y)
+      );
+      if (spotter) {
+        this.contrabandAlertCooldown = 14;
+        spotter.say = { t: '¡Alto! Portas mercancía ilegal', l: 3.5 };
+        this.raiseWanted(this.mafia.substances.polvo > 0 ? 2 : 1, 'Posesión de sustancias ilegales');
+      }
+    }
+
+    // Player custody/arrest sequence when wanted and police/military closes in
+    const playerStoppedInVeh = Boolean(this.player.veh && Math.abs(this.player.veh.v) < 28);
+    if (
+      this.mode === 'playing' &&
+      this.player.wanted > 0 &&
+      (!this.player.veh || playerStoppedInVeh) &&
+      !this.player.dead &&
+      !this.isSecurityForcePlayer()
+    ) {
       const arrestingCop = this.enemies.find(
-        (e) => !e.dead && !e.detained && !e.radioFollow && (e.faction === 'pol' || e.faction === 'mil') && Math.hypot(e.x - this.player.x, e.y - this.player.y) < 26
+        (e) =>
+          !e.dead &&
+          !e.detained &&
+          !e.radioFollow &&
+          (e.faction === 'pol' || e.faction === 'mil') &&
+          Math.hypot(e.x - this.player.x, e.y - this.player.y) < 34
       );
       if (arrestingCop) {
+        this.arrestAgency = arrestingCop.faction === 'mil' ? 'mil' : 'pol';
+        if (this.arrestProgress < 0.1) {
+          arrestingCop.say = { t: '¡ALTO! ¡Quedas arrestado!', l: 2.5 };
+        }
         this.arrestProgress += dt;
-        if (this.arrestProgress >= 1.8) {
-          this.arrestPlayer();
+        if (this.arrestProgress >= 1.6) {
+          this.arrestPlayer(this.arrestAgency);
         }
       } else {
-        this.arrestProgress = Math.max(0, this.arrestProgress - dt * 1.5);
+        this.arrestProgress = Math.max(0, this.arrestProgress - dt * 1.4);
       }
     } else {
       this.arrestProgress = 0;
+    }
+
+    // Keep street dealers populated in Madera
+    const aliveDealers = this.enemies.filter((e) => !e.dead && !e.detained && e.faction === 'dealer').length;
+    if (aliveDealers < 6) {
+      const pt = pick(DEALER_SPAWN_POINTS);
+      this.spawnDealer((pt.tx + rand(-2, 2)) * T, (pt.ty + rand(-2, 2)) * T, pick(DEALER_NAMES));
     }
 
     for (let idx = this.enemies.length - 1; idx >= 0; idx--) {
@@ -2791,7 +2905,8 @@ export class GameEngine {
             !o.dead &&
             !o.detained &&
             !o.cuffed &&
-            (o.faction === 'bandit' || o.faction === 'sierra') &&
+            !o.radioFollow &&
+            (o.faction === 'bandit' || o.faction === 'sierra' || o.faction === 'dealer') &&
             Math.hypot(o.x - e.x, o.y - e.y) < 220
         );
         if (threat) {
@@ -2834,22 +2949,30 @@ export class GameEngine {
       }
 
       const dToP = Math.hypot(this.player.x - e.x, this.player.y - e.y);
+      const isSecEnemy = e.faction === 'pol' || e.faction === 'mil';
       const hostileToPlayer =
         e.faction === 'bandit' ||
         e.faction === 'sierra' ||
-        ((e.faction === 'pol' || e.faction === 'mil') && this.player.wanted > 0 && !this.isSecurityForcePlayer());
+        (e.faction === 'dealer' && e.alert > 0) ||
+        (isSecEnemy && this.player.wanted > 0 && !this.isSecurityForcePlayer());
 
-      if (hostileToPlayer && dToP < 185 && this.hasLos(e.x, e.y, this.player.x, this.player.y) && this.mode === 'playing') {
-        e.alert = 10;
+      if (hostileToPlayer && dToP < 195 && this.hasLos(e.x, e.y, this.player.x, this.player.y) && this.mode === 'playing') {
+        e.alert = Math.max(e.alert, 10);
         const a = Math.atan2(this.player.y - e.y, this.player.x - e.x);
         e.ang = a;
-        if (dToP > 75) {
-          const res = this.moveWithCollision(e.x, e.y, Math.cos(a) * 44 * dt, Math.sin(a) * 44 * dt, 4);
+        // Police & military close in to arrest when wanted <= 2 (or close range), otherwise hold tactical distance
+        const tryArrestClose = isSecEnemy && (this.player.wanted <= 2 || dToP < 65);
+        const stopDist = tryArrestClose ? 18 : 75;
+        const moveSpd = tryArrestClose ? 58 : 44;
+        if (dToP > stopDist) {
+          const res = this.moveWithCollision(e.x, e.y, Math.cos(a) * moveSpd * dt, Math.sin(a) * moveSpd * dt, 4);
           e.x = res.x;
           e.y = res.y;
           e.walk += dt;
         }
-        if (e.cd <= 0 && !this.player.dead) {
+        // Only shoot immediately if not trying to peacefully cuff at 1-star wanted
+        const shouldFire = !(isSecEnemy && this.player.wanted <= 1 && dToP < 95);
+        if (shouldFire && e.cd <= 0 && !this.player.dead) {
           e.cd = e.faction === 'mil' ? 0.45 : rand(0.75, 1.35);
           const spAng = a + rand(-0.14, 0.14);
           this.bullets.push({
@@ -3031,8 +3154,8 @@ export class GameEngine {
         if (b.from === 'pol' || b.from === 'mil') {
           let hitHostile = false;
           for (const e of this.enemies) {
-            if (e.dead || e.detained || e.cuffed) continue;
-            if (e.faction !== 'bandit' && e.faction !== 'sierra') continue;
+            if (e.dead || e.detained || e.cuffed || e.radioFollow) continue;
+            if (e.faction !== 'bandit' && e.faction !== 'sierra' && e.faction !== 'dealer') continue;
             if (Math.hypot(e.x - b.x, e.y - b.y) < 7.5) {
               this.damageEnemy(e, b.d, b.from);
               hitHostile = true;
@@ -3220,21 +3343,39 @@ export class GameEngine {
       }
     }
 
-    if (p.onDuty) {
+    if (this.isSecurityForcePlayer()) {
       const target = this.enemies.find(
         (e) =>
           !e.dead &&
           !e.detained &&
           !e.cuffed &&
-          (e.faction === 'bandit' || e.faction === 'sierra') &&
-          Math.hypot(e.x - p.x, e.y - p.y) < 48
+          !e.radioFollow &&
+          (e.faction === 'bandit' || e.faction === 'sierra' || e.faction === 'dealer') &&
+          Math.hypot(e.x - p.x, e.y - p.y) < 52
       );
       if (target) {
         this.nearbyAction = {
-          text: '[E] Esposar sospechoso',
+          text:
+            target.faction === 'dealer'
+              ? `[E] Arrestar vendedor: ${target.name || 'Sospechoso'}`
+              : `[E] Esposar sospechoso`,
           x: target.x,
           y: target.y,
           run: () => this.cuffEnemy(target),
+        };
+        return;
+      }
+    } else {
+      // Civilian players can trade substances directly with street dealers
+      const dealer = this.enemies.find(
+        (e) => !e.dead && !e.detained && !e.cuffed && e.faction === 'dealer' && Math.hypot(e.x - p.x, e.y - p.y) < 42
+      );
+      if (dealer) {
+        this.nearbyAction = {
+          text: `[E] Negociar con ${dealer.name || 'Vendedor'} (Mafia)`,
+          x: dealer.x,
+          y: dealer.y,
+          run: () => this.openDealerPanel(dealer),
         };
         return;
       }
@@ -3621,43 +3762,84 @@ export class GameEngine {
   private bookSuspect(e: Enemy, viaPatrol = false) {
     e.detained = true;
     e.dead = 1;
-    const pay = viaPatrol ? 320 : 280;
+    const isDealer = e.faction === 'dealer';
+    const seizedUnits = e.dealerStash ? totalStashUnits(e.dealerStash) : 0;
+    const pay = (viaPatrol ? 320 : 280) + (isDealer ? 140 + seizedUnits * 55 : 0);
     this.inv.money += pay;
-    this.addXp(65);
+    this.addXp(isDealer ? 95 : 65);
+    if (isDealer) this.mafia.totalDealersArrested += 1;
     this.cases.unshift({
       id: `EXP-${100 + this.cases.length}`,
       suspect: e.name || 'Sospechoso',
-      reason: 'Alteración del orden / actividad armada',
+      reason: isDealer
+        ? `Venta de sustancias (${seizedUnits} ud. decomisadas)`
+        : 'Alteración del orden / actividad armada',
       officer: this.player.name,
       day: this.day,
       hour: Math.floor(this.dayTimeMin / 60),
       minute: Math.floor(this.dayTimeMin % 60),
       agency: this.player.role === 'mil' ? 'mil' : 'pol',
       status: viaPatrol ? 'Detenido' : 'En celdas',
-      fine: 380,
+      fine: isDealer ? 550 + seizedUnits * 60 : 380,
     });
     this.audio.playCoin();
     this.toast(
-      viaPatrol ? `Patrulla trasladó a ${e.name || 'detenido'} (+$${pay})` : `Detenido ingresado a celdas (+$${pay})`,
+      isDealer
+        ? `Vendedor ${e.name || ''} remitido · Decomiso: ${seizedUnits} ud. (+$${pay})`
+        : viaPatrol
+          ? `Patrulla trasladó a ${e.name || 'detenido'} (+$${pay})`
+          : `Detenido ingresado a celdas (+$${pay})`,
       'good'
     );
-    this.addNews(`La corporación arrestó a ${e.name || 'un sospechoso'} y abrió expediente.`);
+    this.addNews(
+      isDealer
+        ? `Operativo decomisó ${seizedUnits} sustancias a ${e.name || 'un vendedor'}.`
+        : `La corporación arrestó a ${e.name || 'un sospechoso'} y abrió expediente.`
+    );
     if (this.activeJob?.kind === 'arrest') this.completeJob();
+    this.saveGame(true);
     this.pushHud();
   }
 
-  private arrestPlayer() {
+  private arrestPlayer(agency: 'pol' | 'mil' = 'pol') {
     this.arrestProgress = 0;
-    const fine = Math.min(this.inv.money, Math.max(120, this.player.wanted * 120));
+    const seized = totalStashUnits(this.mafia.substances);
+    this.mafia.substances = { alcohol: 0, hierba: 0, polvo: 0 };
+    const baseFine = Math.max(150, this.player.wanted * 140 + seized * 45);
+    const fine = Math.min(this.inv.money, baseFine);
     this.inv.money -= fine;
     this.player.wanted = 0;
     this.player.veh = null;
-    this.player.x = 73 * T;
-    this.player.y = 131 * T;
+    if (agency === 'mil') {
+      this.player.x = 109 * T;
+      this.player.y = 132 * T;
+    } else {
+      this.player.x = 73 * T;
+      this.player.y = 131 * T;
+    }
     this.player.bleeding = false;
+    this.cases.unshift({
+      id: `EXP-${100 + this.cases.length}`,
+      suspect: this.player.name,
+      reason: seized > 0 ? `Arresto y decomiso (${seized} sustancias)` : 'Alteración del orden / fuga',
+      officer: agency === 'mil' ? 'Patrulla Militar' : 'Policía Municipal',
+      day: this.day,
+      hour: Math.floor(this.dayTimeMin / 60),
+      minute: Math.floor(this.dayTimeMin % 60),
+      agency,
+      status: 'Liberado',
+      fine,
+    });
     this.audio.playCuff();
-    this.toast(`¡Te arrestaron! Multa pagada: $${fine}. Liberado en Comandancia.`, 'bad');
-    this.addNews(`Policía arrestó a ${this.player.name} tras operativo en Ciudad Madera.`);
+    const who = agency === 'mil' ? 'el Ejército' : 'la Policía';
+    this.toast(
+      seized > 0
+        ? `¡Te arrestó ${who}! Multa: $${fine} · Decomisaron ${seized} sustancia(s).`
+        : `¡Te arrestó ${who}! Multa: $${fine}. Liberado tras fianza.`,
+      'bad'
+    );
+    this.addNews(`${agency === 'mil' ? 'Ejército' : 'Policía'} arrestó a ${this.player.name} en Ciudad Madera.`);
+    this.saveGame(true);
     this.pushHud();
   }
 
@@ -3691,14 +3873,15 @@ export class GameEngine {
         !e.dead &&
         !e.detained &&
         !e.cuffed &&
-        (e.faction === 'bandit' || e.faction === 'sierra') &&
-        Math.hypot(e.x - this.player.x, e.y - this.player.y) < 72
+        !e.radioFollow &&
+        (e.faction === 'bandit' || e.faction === 'sierra' || e.faction === 'dealer') &&
+        Math.hypot(e.x - this.player.x, e.y - this.player.y) < 76
     );
     if (target) {
       this.cuffEnemy(target);
       return;
     }
-    this.toast('Acércate a un sospechoso (<72m) para esposarlo.', 'warn');
+    this.toast('Acércate a un sospechoso o vendedor (<76m) para esposarlo.', 'warn');
   }
 
   public requestBackup(forceAgency?: 'pol' | 'mil') {
@@ -3834,7 +4017,11 @@ export class GameEngine {
       return;
     }
     this.inv.money += j.reward;
-    this.addXp(j.missionType === 'combat' ? 85 : 60);
+    this.addXp(j.missionType === 'combat' || j.missionType === 'mafia' ? 85 : 60);
+    if (j.missionType === 'mafia') {
+      this.mafia.rep += 55;
+      this.mafia.totalEarnings += j.reward;
+    }
     if (
       j.missionType === 'race' ||
       j.missionType === 'taxi' ||
@@ -3852,7 +4039,12 @@ export class GameEngine {
     }
     this.audio.playCoin();
     this.addFloating(this.player.x, this.player.y - 14, `+$${j.reward}`, '#38d36e');
-    this.toast(`¡Completado! ${j.title} (+$${j.reward})`, 'good');
+    this.toast(
+      j.missionType === 'mafia'
+        ? `¡Encargo de Mafia completado! (+$${j.reward} · +55 Respeto)`
+        : `¡Completado! ${j.title} (+$${j.reward})`,
+      'good'
+    );
     this.activeJob = null;
     this.saveGame(true);
     this.pushHud();
@@ -4860,6 +5052,311 @@ export class GameEngine {
     });
   }
 
+  public openDealerPanel(dealer: Enemy) {
+    const prices = getMafiaMarketPrices(this.day, this.mafia.rep);
+    const options: PanelOption[] = [];
+
+    for (const def of SUBSTANCE_LIST) {
+      const mp = prices[def.id];
+      const own = this.mafia.substances[def.id];
+      const streetSell = Math.round(mp.sell * 1.12); // direct street buyer pays a +12% bonus
+      options.push({
+        label: `Vender ${def.icon} ${def.name} (tienes ${own})`,
+        sublabel: `Te paga $${streetSell} c/u · Riesgo ${def.heat}★`,
+        price: streetSell,
+        disabled: own <= 0,
+        variant: 'primary',
+        onClick: () => {
+          if (this.mafia.substances[def.id] <= 0) return;
+          this.mafia.substances[def.id] -= 1;
+          this.inv.money += streetSell;
+          this.mafia.totalSales += 1;
+          this.mafia.totalEarnings += streetSell;
+          this.mafia.rep += def.id === 'polvo' ? 28 : def.id === 'hierba' ? 16 : 10;
+          this.addXp(def.id === 'polvo' ? 30 : 18);
+          this.audio.playCoin();
+          this.addFloating(dealer.x, dealer.y - 12, `+$${streetSell}`, '#38d36e');
+          dealer.say = { t: 'Trato hecho, cuídate de las patrullas.', l: 3 };
+          if (Math.random() < (def.heat === 3 ? 0.42 : def.heat === 2 ? 0.25 : 0.14)) {
+            this.raiseWanted(def.heat === 3 ? 2 : 1, `Venta clandestina de ${def.shortName}`);
+          }
+          this.toast(`Vendiste 1 ${def.name} por $${streetSell}`, 'good');
+          this.saveGame(true);
+          this.openDealerPanel(dealer);
+        },
+      });
+    }
+
+    for (const def of SUBSTANCE_LIST) {
+      const mp = prices[def.id];
+      const buyPrice = Math.round(mp.buy * 1.05);
+      options.push({
+        label: `Comprar ${def.icon} ${def.name}`,
+        sublabel: `${def.desc}`,
+        price: buyPrice,
+        disabled: this.inv.money < buyPrice,
+        onClick: () => {
+          if (this.inv.money < buyPrice) return;
+          this.inv.money -= buyPrice;
+          this.mafia.substances[def.id] += 1;
+          this.mafia.rep += 4;
+          this.audio.playCoin();
+          this.toast(`Compraste 1 ${def.name}`, 'info');
+          this.saveGame(true);
+          this.openDealerPanel(dealer);
+        },
+      });
+    }
+
+    options.push({
+      label: 'Abrir Red completa de la Mafia',
+      sublabel: 'Plazas, encargos, sobornos, escoltas y mayoreo',
+      variant: 'accent',
+      onClick: () => this.openMafiaPanel(),
+    });
+
+    this.openPanel({
+      id: 'mafia',
+      title: `Trato con ${dealer.name || 'Vendedor'}`,
+      subtitle: `Rango Mafia: ${getMafiaRank(this.mafia.rep).name} · Efectivo: $${this.inv.money}`,
+      description: 'Compra o vende alcohol clandestino, sustancia hierbosa o polvo blanco. Cuidado con la policía y el ejército.',
+      options,
+    });
+  }
+
+  public openMafiaPanel() {
+    const rank = getMafiaRank(this.mafia.rep);
+    const nextRank = MAFIA_RANKS.find((r) => r.minRep > this.mafia.rep);
+    const prices = getMafiaMarketPrices(this.day, this.mafia.rep);
+    const options: PanelOption[] = [];
+
+    // Daily tribute collection from controlled plazas
+    if (this.mafia.controlledPlazas.length > 0) {
+      const dailyTribute = MAFIA_PLAZAS.filter((pl) => this.mafia.controlledPlazas.includes(pl.id)).reduce(
+        (sum, pl) => sum + pl.tribute,
+        0
+      );
+      const ready = this.mafia.lastTributeDay < this.day;
+      options.push({
+        label: ready ? `Cobrar tributo de tus plazas (+$${dailyTribute})` : 'Tributo diario ya cobrado',
+        sublabel: `${this.mafia.controlledPlazas.length}/${MAFIA_PLAZAS.length} plazas bajo tu control`,
+        variant: 'primary',
+        disabled: !ready,
+        onClick: () => {
+          if (this.mafia.lastTributeDay >= this.day) return;
+          this.mafia.lastTributeDay = this.day;
+          this.inv.money += dailyTribute;
+          this.mafia.totalEarnings += dailyTribute;
+          this.mafia.rep += 25;
+          this.audio.playCoin();
+          this.toast(`Cobraste $${dailyTribute} de tributo de tus plazas`, 'good');
+          this.saveGame(true);
+          this.openMafiaPanel();
+        },
+      });
+    }
+
+    // Wholesale buy & street sell for all 3 substances
+    for (const def of SUBSTANCE_LIST) {
+      const mp = prices[def.id];
+      const own = this.mafia.substances[def.id];
+      const trendLabel = mp.trend === 'alza' ? '▲ Alza' : mp.trend === 'baja' ? '▼ Baja' : '• Estable';
+      options.push({
+        label: `Mayoreo: ${def.icon} ${def.name} (x3)`,
+        sublabel: `Compra $${mp.buy} c/u · Venta $${mp.sell} c/u · ${trendLabel}`,
+        price: mp.buy * 3,
+        disabled: this.inv.money < mp.buy * 3,
+        onClick: () => {
+          const cost = mp.buy * 3;
+          if (this.inv.money < cost) return;
+          this.inv.money -= cost;
+          this.mafia.substances[def.id] += 3;
+          this.mafia.rep += 10;
+          this.audio.playCoin();
+          this.toast(`Compraste 3 ${def.name} al mayoreo`, 'good');
+          this.saveGame(true);
+          this.openMafiaPanel();
+        },
+      });
+      options.push({
+        label: `Vender todo: ${def.icon} ${def.shortName} (${own})`,
+        sublabel: `Precio actual $${mp.sell} c/u (+${Math.round(rank.sellBonus * 100)}% rango)`,
+        price: mp.sell * own,
+        disabled: own <= 0,
+        variant: 'accent',
+        onClick: () => {
+          if (own <= 0) return;
+          const total = mp.sell * own;
+          this.mafia.substances[def.id] = 0;
+          this.inv.money += total;
+          this.mafia.totalSales += own;
+          this.mafia.totalEarnings += total;
+          this.mafia.rep += own * (def.id === 'polvo' ? 24 : def.id === 'hierba' ? 14 : 8);
+          this.addXp(own * 16);
+          this.audio.playCoin();
+          if (!this.isSecurityForcePlayer()) {
+            const chance = Math.min(0.85, (def.heat * 0.16) + own * 0.05);
+            if (Math.random() < chance) {
+              this.raiseWanted(def.heat >= 3 ? 2 : 1, `Redada reportada: venta de ${def.shortName}`);
+            }
+          }
+          this.toast(`Vendiste ${own} ${def.name} por $${total}`, 'good');
+          this.saveGame(true);
+          this.openMafiaPanel();
+        },
+      });
+    }
+
+    // Mafia contracts / missions
+    options.push({
+      label: 'Encargo: Entrega exprés del Sindicato',
+      sublabel: 'Lleva el paquete al punto marcado · +$650 y +55 respeto',
+      variant: 'primary',
+      onClick: () => this.startMafiaContract('deliver'),
+    });
+    options.push({
+      label: 'Encargo: Limpiar vendedor rival',
+      sublabel: 'Elimina rivales que invaden la plaza · +$850 y +55 respeto',
+      variant: 'danger',
+      onClick: () => this.startMafiaContract('clear'),
+    });
+
+    // Hire armed mafia bodyguards
+    const bribeCost = Math.max(200, this.player.wanted * 260);
+    options.push({
+      label: 'Pedir 2 escoltas / sicarios de la Mafia',
+      sublabel: 'Te siguen y atacan enemigos armados en Ciudad Madera',
+      price: 350,
+      disabled: this.inv.money < 350 || this.mafiaEscortCooldown > 0,
+      onClick: () => this.spawnMafiaEscort(),
+    });
+
+    // Bribe crooked contact to clear wanted stars
+    options.push({
+      label: this.player.wanted > 0 ? `Sobornar contacto (limpiar ${this.player.wanted}★)` : 'Sobornar contacto (sin búsqueda)',
+      sublabel: 'Borra tu nivel de búsqueda policial y militar al instante',
+      price: bribeCost,
+      disabled: this.player.wanted === 0 || this.inv.money < bribeCost,
+      variant: 'danger',
+      onClick: () => {
+        if (this.player.wanted === 0 || this.inv.money < bribeCost) return;
+        this.inv.money -= bribeCost;
+        this.player.wanted = 0;
+        this.arrestProgress = 0;
+        this.audio.playCoin();
+        this.toast(`Contacto sobornado (-$${bribeCost}). Búsqueda limpia.`, 'good');
+        this.saveGame(true);
+        this.openMafiaPanel();
+      },
+    });
+
+    // Control plazas
+    for (const pl of MAFIA_PLAZAS) {
+      const owned = this.mafia.controlledPlazas.includes(pl.id);
+      const locked = this.mafia.rep < pl.minRep;
+      options.push({
+        label: owned ? `✅ ${pl.name} (Controlada)` : `Tomar plaza: ${pl.name}`,
+        sublabel: owned
+          ? `Tributo $${pl.tribute}/día · Clic para marcar GPS`
+          : locked
+            ? `Requiere ${pl.minRep} respeto · Tributo $${pl.tribute}/día`
+            : `${pl.desc} · Tributo $${pl.tribute}/día`,
+        price: owned ? undefined : pl.claimCost,
+        disabled: !owned && (locked || this.inv.money < pl.claimCost),
+        variant: owned ? 'accent' : 'default',
+        onClick: () => {
+          if (owned) {
+            this.setWaypoint(pl.tx * T, pl.ty * T, pl.name);
+            this.closePanel();
+            return;
+          }
+          if (this.inv.money < pl.claimCost || this.mafia.rep < pl.minRep) return;
+          this.inv.money -= pl.claimCost;
+          this.mafia.controlledPlazas.push(pl.id);
+          this.mafia.rep += 85;
+          this.audio.playCoin();
+          this.toast(`¡Tomaste el control de ${pl.name}! (+85 respeto)`, 'good');
+          this.addNews(`El sindicato tomó control territorial de ${pl.name}.`);
+          this.setWaypoint(pl.tx * T, pl.ty * T, pl.name);
+          this.saveGame(true);
+          this.openMafiaPanel();
+        },
+      });
+    }
+
+    const stashLabel = `${SUBSTANCES.alcohol.icon} ${this.mafia.substances.alcohol}  ${SUBSTANCES.hierba.icon} ${this.mafia.substances.hierba}  ${SUBSTANCES.polvo.icon} ${this.mafia.substances.polvo}`;
+    this.openPanel({
+      id: 'mafia',
+      title: `Sindicato · ${rank.name}`,
+      subtitle: `Respeto: ${this.mafia.rep}${nextRank ? `/${nextRank.minRep}` : ' (MÁX)'} · Ventas: ${this.mafia.totalSales}`,
+      description: `Tu mercancía: ${stashLabel} · Plazas: ${this.mafia.controlledPlazas.length}/${MAFIA_PLAZAS.length} · Efectivo: $${this.inv.money}`,
+      options,
+    });
+  }
+
+  private startMafiaContract(kind: 'deliver' | 'clear') {
+    const pt = pick(DEALER_SPAWN_POINTS);
+    const tx = pt.tx * T;
+    const ty = pt.ty * T;
+    if (kind === 'clear') {
+      for (let i = 0; i < 3; i++) {
+        this.spawnDealer(tx + rand(-24, 24), ty + rand(-24, 24), `Rival ${pick(DEALER_NAMES)}`);
+      }
+      this.activeJob = {
+        id: `maf_${Date.now()}`,
+        title: `Limpiar plaza: ${pt.label}`,
+        desc: 'Elimina o ahuyenta a los 3 vendedores rivales en la zona marcada.',
+        tx,
+        ty,
+        reward: 850,
+        kind: 'clear',
+        missionType: 'mafia',
+      };
+    } else {
+      this.activeJob = {
+        id: `maf_${Date.now()}`,
+        title: `Entrega clandestina: ${pt.label}`,
+        desc: 'Lleva el paquete a tiempo sin ser arrestado por patrullas.',
+        tx,
+        ty,
+        reward: 650,
+        kind: 'deliver',
+        missionType: 'mafia',
+        timer: 95,
+      };
+    }
+    this.setWaypoint(tx, ty, pt.label);
+    this.closePanel();
+    this.toast(`Encargo iniciado: ${this.activeJob.title}`, 'warn');
+    this.pushHud();
+  }
+
+  private spawnMafiaEscort() {
+    if (this.inv.money < 350 || this.mafiaEscortCooldown > 0) return;
+    this.inv.money -= 350;
+    this.mafiaEscortCooldown = 25;
+    for (let i = 0; i < 2; i++) {
+      const a = this.player.ang + Math.PI + (i === 0 ? 0.8 : -0.8);
+      const sx = this.player.x + Math.cos(a) * 26;
+      const sy = this.player.y + Math.sin(a) * 26;
+      const g = this.spawnEnemy('bandit', sx, sy, `Escolta ${i + 1}`);
+      g.shirt = '#18181b';
+      g.pants = '#09090b';
+      g.hat = '#dc2626';
+      g.w = 3;
+      g.hp = 110;
+      g.mx = 110;
+      g.radioFollow = true;
+      g.radioFaction = 'mafia';
+      g.radioLife = 150;
+      g.say = { t: 'A tus órdenes, patrón.', l: 3 };
+    }
+    this.audio.playCoin();
+    this.toast('2 escoltas armados de la Mafia llegaron a cubrirte', 'good');
+    this.closePanel();
+    this.pushHud();
+  }
+
   private dispatchRadioCallout(agency: 'pol' | 'mil') {
     const def = pick(RADIO_CALLS[agency]);
     const tx = agency === 'mil' ? rand(24, 58) * T : (CX0 + rand(5, PT * NCX - 5)) * T;
@@ -4915,6 +5412,12 @@ export class GameEngine {
             this.closePanel();
             this.onOpenFreeRoam?.();
           },
+        },
+        {
+          label: `Red de la Mafia · ${getMafiaRank(this.mafia.rep).name}`,
+          sublabel: `Alcohol: ${this.mafia.substances.alcohol} · Hierba: ${this.mafia.substances.hierba} · Polvo: ${this.mafia.substances.polvo}`,
+          variant: 'danger',
+          onClick: () => this.openMafiaPanel(),
         },
         {
           label: 'Walkie-Talkie · Refuerzos y Arrestos',
@@ -5239,6 +5742,7 @@ export class GameEngine {
         crop: this.crop,
         properties: this.properties,
         cases: this.cases,
+        mafia: this.mafia,
         player: {
           name: this.player.name,
           x: this.player.x,
@@ -5279,6 +5783,19 @@ export class GameEngine {
       this.crop = d.crop || this.crop;
       if (Array.isArray(d.properties)) this.properties = d.properties;
       if (Array.isArray(d.cases)) this.cases = d.cases;
+      if (d.mafia && typeof d.mafia === 'object') {
+        const dm = d.mafia;
+        this.mafia = {
+          ...DEFAULT_MAFIA_STATE(),
+          ...dm,
+          substances: {
+            alcohol: Number(dm.substances?.alcohol) || 0,
+            hierba: Number(dm.substances?.hierba) || 0,
+            polvo: Number(dm.substances?.polvo) || 0,
+          },
+          controlledPlazas: Array.isArray(dm.controlledPlazas) ? dm.controlledPlazas : [],
+        };
+      }
       if (d.player) {
         this.player.name = d.player.name || 'Carlos Madera';
         if (typeof d.player.x === 'number' && Number.isFinite(d.player.x)) {
@@ -5388,22 +5905,30 @@ export class GameEngine {
         : null,
       waypoint: this.waypoint ? { x: this.waypoint.x, y: this.waypoint.y, distM: wpDist } : null,
       arrestTarget: (() => {
-        if (!p.onDuty) return null;
-        const cand = this.enemies.find(
-          (e) =>
-            !e.dead &&
-            !e.detained &&
-            (e.faction === 'bandit' || e.faction === 'sierra') &&
-            Math.hypot(e.x - p.x, e.y - p.y) < 120
-        );
+        if (!this.isSecurityForcePlayer()) return null;
+        const cand = this.enemies
+          .filter(
+            (e) =>
+              !e.dead &&
+              !e.detained &&
+              !e.radioFollow &&
+              (e.faction === 'bandit' || e.faction === 'sierra' || e.faction === 'dealer') &&
+              Math.hypot(e.x - p.x, e.y - p.y) < 120
+          )
+          .sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
         if (!cand) return null;
         return {
           name: cand.name || 'Sospechoso',
           distM: Math.round(Math.hypot(cand.x - p.x, cand.y - p.y) / 4),
           cuffed: Boolean(cand.cuffed),
           detained: Boolean(cand.detained),
+          isDealer: cand.faction === 'dealer',
         };
       })(),
+      arrestProgress: this.arrestProgress > 0 ? Math.min(1, this.arrestProgress / 1.6) : 0,
+      arrestAgency: this.arrestAgency,
+      mafiaRank: getMafiaRank(this.mafia.rep).name,
+      substancesTotal: totalStashUnits(this.mafia.substances),
       weather: this.cfg.weather,
       playerX: p.x,
       playerY: p.y,

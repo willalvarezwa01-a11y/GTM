@@ -4,7 +4,7 @@ export type WeatherKind = 'despejado' | 'lluvia' | 'sierra';
 
 export type TransmissionMode = 'auto' | 'manual';
 
-export type Faction = 'civil' | 'pol' | 'mil' | 'bandit' | 'sierra' | 'camp';
+export type Faction = 'civil' | 'pol' | 'mil' | 'bandit' | 'sierra' | 'camp' | 'dealer';
 
 export type VehicleKind =
   | 'civil'
@@ -201,8 +201,10 @@ export interface Enemy {
   cuffed?: boolean;
   detained?: boolean;
   radioFollow?: boolean;
-  radioFaction?: 'pol' | 'mil';
+  radioFaction?: 'pol' | 'mil' | 'mafia';
   radioLife?: number;
+  isDealer?: boolean;
+  dealerStash?: { alcohol: number; hierba: number; polvo: number };
   say?: { t: string; l: number };
   walk: number;
   flash: number;
@@ -393,7 +395,7 @@ export interface ActiveJob {
   targetId?: number;
   timer?: number;
   agency?: 'pol' | 'mil';
-  missionType?: 'race' | 'taxi' | 'delivery' | 'combat' | 'treasure' | 'tour' | 'pol' | 'mil' | 'story';
+  missionType?: 'race' | 'taxi' | 'delivery' | 'combat' | 'treasure' | 'tour' | 'pol' | 'mil' | 'story' | 'mafia';
   checkpoints?: { tx: number; ty: number; label: string }[];
   stepIndex?: number;
   checkpointBonus?: number;
@@ -519,7 +521,12 @@ export interface HudSnapshot {
     distM: number;
     cuffed: boolean;
     detained: boolean;
+    isDealer?: boolean;
   };
+  arrestProgress?: number; // 0..1 when police/military are arresting the player
+  arrestAgency?: 'pol' | 'mil';
+  mafiaRank?: string;
+  substancesTotal?: number;
   weather: WeatherKind;
   playerX: number;
   playerY: number;
@@ -566,6 +573,7 @@ export interface PanelState {
     | 'confirm'
     | 'door'
     | 'stash'
+    | 'mafia'
     | 'generic';
   title: string;
   subtitle?: string;

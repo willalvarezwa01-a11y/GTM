@@ -3,9 +3,14 @@ name: Build Android APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Etiqueta del Release (ej. v1.4.1) para publicar el APK'
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -69,3 +74,20 @@ jobs:
           name: GT-Madera-APK
           path: GT-Madera.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          if [ -n "$TAG_INPUT" ]; then
+            TAG="$TAG_INPUT"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" GT-Madera.apk --clobber
+          else
+            gh release create "$TAG" GT-Madera.apk --title "GT Madera $TAG" --generate-notes
+          fi

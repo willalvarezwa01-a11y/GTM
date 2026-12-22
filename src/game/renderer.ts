@@ -90,6 +90,7 @@ export interface RenderState {
   activeJob: ActiveJob | null;
   waypoint: { x: number; y: number } | null;
   lockTarget: { x: number; y: number; name?: string } | null;
+  arrestProgress?: number;
   promptWorld: { x: number; y: number; text: string } | null;
   discoActive: boolean;
 }
@@ -317,16 +318,33 @@ export class GameRenderer {
       if (e.dead || e.detained) continue;
       if (Math.abs(e.x - cx - s.viewW / 2) > s.viewW * 0.65 || Math.abs(e.y - cy - s.viewH / 2) > s.viewH * 0.65) continue;
       this.drawHuman(ctx, e.x, e.y, e.ang, e.walk, e.shirt, e.pants, e.hat, '#d9ab86', e.w, false, Boolean(e.cuffed), e.flash);
+      // Street dealer marker badge (purple/gold $)
+      if (e.faction === 'dealer' && !e.cuffed) {
+        ctx.save();
+        ctx.fillStyle = '#581c87';
+        ctx.strokeStyle = '#f5b841';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y - 16, 4.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 6px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('$', e.x, e.y - 15.6);
+        ctx.restore();
+      }
       // Overhead HP bar for damaged or alerted hostiles
       if (e.hp < e.mx || e.alert > 0 || e.cuffed) {
         const bw = 14;
         const pct = Math.max(0, Math.min(1, e.hp / e.mx));
         ctx.fillStyle = 'rgba(0,0,0,0.65)';
         ctx.fillRect(e.x - bw / 2, e.y - 12, bw, 2.5);
-        ctx.fillStyle = e.cuffed ? '#48c6ff' : e.faction === 'pol' ? '#3d8bfd' : e.faction === 'mil' ? '#70b35e' : '#ff595e';
+        ctx.fillStyle = e.cuffed ? '#48c6ff' : e.faction === 'pol' ? '#3d8bfd' : e.faction === 'mil' ? '#70b35e' : e.faction === 'dealer' ? '#c084fc' : '#ff595e';
         ctx.fillRect(e.x - bw / 2, e.y - 12, bw * pct, 2.5);
       }
-      if (e.say && e.say.l > 0) this.drawSpeech(ctx, e.x, e.y - 16, e.say.t);
+      if (e.say && e.say.l > 0) this.drawSpeech(ctx, e.x, e.y - 21, e.say.t);
     }
 
     // 9. Vehicles
@@ -392,6 +410,17 @@ export class GameRenderer {
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(s.lockTarget.x, s.lockTarget.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if ((s.arrestProgress ?? 0) > 0 && !s.player.dead) {
+      const pct = Math.max(0, Math.min(1, s.arrestProgress ?? 0));
+      const flashBlue = Math.sin(s.time * 18) > 0;
+      ctx.save();
+      ctx.strokeStyle = flashBlue ? '#38bdf8' : '#ef4444';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(s.player.x, s.player.y, 14, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
       ctx.stroke();
       ctx.restore();
     }

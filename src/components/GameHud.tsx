@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import {
   Backpack,
   Box,
+  Briefcase,
   Car,
   ChevronLeft,
   ChevronRight,
@@ -413,12 +414,28 @@ export function GameHud({
           </div>
       )}
 
-      {/* Context prompt + arrest target banner */}
-      {!contextBannerPos.hidden && (hud.prompt || hud.arrestTarget) && (
+      {/* Context prompt + arrest target banner + player busted warning */}
+      {!contextBannerPos.hidden && (hud.prompt || hud.arrestTarget || (hud.arrestProgress ?? 0) > 0) && (
         <div
           style={placedStyle(contextBannerPos, hs, ho, 15)}
           className="flex flex-col items-center gap-1.5 pointer-events-none max-w-[72vw]"
         >
+          {(hud.arrestProgress ?? 0) > 0 && (
+            <div className="hud-surface px-3.5 py-2 border border-[#ff595e] shadow-xl flex flex-col items-center gap-1 min-w-[200px]">
+              <div className="text-[11px] font-extrabold tracking-wide text-[#ff6b6b] uppercase animate-pulse">
+                {hud.arrestAgency === 'mil'
+                  ? '¡ALTO! Ejército arrestándote'
+                  : '¡ALTO! Policía arrestándote'}
+              </div>
+              <div className="w-full h-2 rounded-full bg-black/55 overflow-hidden border border-white/15">
+                <div
+                  className="h-full bg-gradient-to-r from-[#38bdf8] via-[#f5b841] to-[#ff595e] transition-all duration-75"
+                  style={{ width: `${Math.round((hud.arrestProgress ?? 0) * 100)}%` }}
+                />
+              </div>
+              <div className="text-[9px] text-[#eef2f5]/75">¡Escapa antes de que te esposen!</div>
+            </div>
+          )}
           {hud.prompt && (
             <button
               type="button"
@@ -433,12 +450,18 @@ export function GameHud({
             <button
               type="button"
               onClick={() => onAction('arrest')}
-              className="pointer-events-auto flex items-center gap-1.5 hud-surface hover:bg-[#48c6ff]/25 px-3 py-1.5 text-xs font-bold text-[#7dd3fc] border border-[#48c6ff]/65 cursor-pointer shadow-lg"
+              className={`pointer-events-auto flex items-center gap-1.5 hud-surface px-3 py-1.5 text-xs font-bold border cursor-pointer shadow-lg ${
+                hud.arrestTarget.isDealer
+                  ? 'hover:bg-[#a855f7]/25 text-[#e9d5ff] border-[#c084fc]/70'
+                  : 'hover:bg-[#48c6ff]/25 text-[#7dd3fc] border-[#48c6ff]/65'
+              }`}
             >
               <Shield className="w-3.5 h-3.5" />
               {hud.arrestTarget.cuffed
                 ? `Trasladar: ${hud.arrestTarget.name}`
-                : `Arrestar: ${hud.arrestTarget.name}`}
+                : hud.arrestTarget.isDealer
+                  ? `Arrestar vendedor: ${hud.arrestTarget.name}`
+                  : `Arrestar: ${hud.arrestTarget.name}`}
               <span className="font-mono text-[10px] text-[#eef2f5]/80">
                 {hud.arrestTarget.distM}m
               </span>
@@ -461,6 +484,20 @@ export function GameHud({
             >
               <Users className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Refuerzos</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onAction('mafia')}
+              className="flex items-center gap-1 hud-surface hover:bg-[#a855f7]/25 rounded-md px-2.5 py-1.5 text-[11px] font-bold text-[#e9d5ff] border border-[#c084fc]/45 cursor-pointer"
+              title="Red de la Mafia: alcohol, hierba, polvo, plazas y encargos"
+            >
+              <Briefcase className="w-3.5 h-3.5 text-[#c084fc]" />
+              <span>Mafia</span>
+              {(hud.substancesTotal ?? 0) > 0 && (
+                <span className="px-1 rounded bg-[#a855f7]/55 text-[9px] font-mono text-white">
+                  {hud.substancesTotal}
+                </span>
+              )}
             </button>
             <button
               type="button"

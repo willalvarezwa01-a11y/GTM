@@ -87,7 +87,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "6a31cffc7f4e262fd60c8bf4df48307b"
   }, {
     "url": "index.html",
-    "revision": "cc0df0a7788fedb900ecf3a397bcd1ca"
+    "revision": "37783aeaab5b861178a5fbdfe3029966"
   }, {
     "url": "icon.svg",
     "revision": "6c4de804e7c85c0e8c68c9995effe6a0"
@@ -98,10 +98,22 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "apple-touch-icon.png",
     "revision": "101349d8d7197565988334c0688d8cf0"
   }, {
-    "url": "assets/index-DmzAUXhX.css",
+    "url": "assets/index-CVNlITc6.css",
     "revision": null
   }, {
-    "url": "assets/index-DRfRI0HK.js",
+    "url": "assets/index-6vd9xUnF.js",
+    "revision": null
+  }, {
+    "url": "assets/Modo blindado - KRAYZ-IA Ft Eacy-A (Audio Oficial)-BXkAcshb.mp3",
+    "revision": null
+  }, {
+    "url": "assets/Del polvo al diamante - KRAYZ-IA Ft KING Rec (Audio Oficial)-B5itsj8h.mp3",
+    "revision": null
+  }, {
+    "url": "assets/Cholo(MP3_160K)-DDrCjlnc.mp3",
+    "revision": null
+  }, {
+    "url": "assets/Antes que el tiempo - KRAYZ-IA -BwHLmri8.mp3",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",
